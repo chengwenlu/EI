@@ -1,1 +1,11 @@
 dataset/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+artifacts/
+runs/
+reports/
+*.pt
+*.pth
+*.egg-info/

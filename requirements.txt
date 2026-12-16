@@ -1,0 +1,10 @@
+# Install the matching torch/torchvision build for your server's CUDA first.
+torch>=2.2,<3
+torchvision>=0.17,<1
+numpy>=1.26,<3
+Pillow>=10
+PyYAML>=6
+scikit-learn>=1.4
+scikit-image>=0.22
+matplotlib>=3.8
+tqdm>=4.66
