@@ -1,5 +1,7 @@
 """ResNet-18 encoders with masked mean or frame attention aggregation."""
 
+from __future__ import annotations
+
 from pathlib import Path
 
 import torch

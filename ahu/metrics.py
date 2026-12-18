@@ -1,5 +1,7 @@
 """Single-label Top-k metrics in the fixed official 13-class order."""
 
+from __future__ import annotations
+
 import csv
 from pathlib import Path
 

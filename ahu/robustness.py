@@ -1,5 +1,7 @@
 """Controlled repetition experiments on existing classifiers, with no updates."""
 
+from __future__ import annotations
+
 import copy
 import csv
 from pathlib import Path

@@ -1,5 +1,7 @@
 """Training-free similarity measurements on real, unpadded AHU frames."""
 
+from __future__ import annotations
+
 from collections import defaultdict
 import csv
 import hashlib

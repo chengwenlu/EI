@@ -20,7 +20,8 @@ def main():
     parser.add_argument("--num-frames", type=int)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--encoder-weights", help="Local torchvision ResNet-18 state_dict for offline initialization")
-    parser.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--pretrained", dest="pretrained", action="store_true", default=None)
+    parser.add_argument("--no-pretrained", dest="pretrained", action="store_false", default=None)
     parser.add_argument("--resume", help="Resume last.pt with its saved configuration and RNG state")
     args = parser.parse_args()
     # Heavy imports come after parse_args, so --help never loads a model.

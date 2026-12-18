@@ -46,8 +46,10 @@ def frame_path(root: Path, relative: str) -> Path:
     if parts.is_absolute() or ".." in parts.parts or "\\" in relative or ":" in relative:
         raise ValueError(f"Frame path must be relative and portable: {relative}")
     path = root.joinpath(*parts.parts)
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError(f"Frame path escapes data root: {relative}")
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError as exc:
+        raise ValueError(f"Frame path escapes data root: {relative}") from exc
     return path
 
 

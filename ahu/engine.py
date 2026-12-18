@@ -1,5 +1,7 @@
 """Explicit training and inference routines. Nothing runs at import time."""
 
+from __future__ import annotations
+
 from contextlib import nullcontext
 import copy
 import csv

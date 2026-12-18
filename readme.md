@@ -40,7 +40,7 @@ requirements-dev.txt
 
 ## 服务器环境
 
-建议使用 Python 3.11 或 3.12。先根据服务器 CUDA 和驱动安装配套的 PyTorch、torchvision，再安装项目依赖。可从 [PyTorch 安装页面](https://pytorch.org/get-started/locally/)选择对应命令。
+运行环境支持 Python 3.8 及以上。新建环境时，可根据服务器 CUDA 和驱动安装配套的 PyTorch、torchvision，再安装项目依赖。[PyTorch 安装页面](https://pytorch.org/get-started/locally/)
 
 ```bash
 python -m venv .venv
@@ -49,14 +49,22 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
+现有 `mvi` 环境包含 Python 3.8.20、PyTorch 2.4.1+cu118、torchvision 0.19.1+cu118、NumPy 1.24.1、scikit-learn 1.3.2、Matplotlib 3.7.5 和 Pillow 10.2.0。该环境使用项目依赖要求中的兼容版本，SSIM 分析还需要安装 scikit-image。
+
+```bash
+python -m pip install "scikit-image==0.21.0"
+```
+
+`argparse.BooleanOptionalAction` 和 `Path.is_relative_to` 从 Python 3.9 开始提供。脚本使用兼容 Python 3.8 的参数及路径处理方式，带类型注解的模块启用延迟求值。
+
 测试只运行合成数据检查和模型前向计算，不执行优化器步骤，也不下载预训练权重。`requirements-dev.txt` 包含运行依赖和 pytest。保存训练时的 `environment.json` 与软件版本，便于复现实验。
 
 ## 准备数据索引
 
-在服务器执行以下命令。
+以下命令使用项目中的 `dataset/AHU-2025/Processed Data`。在当前服务器项目目录 `/mnt/nas/yizheng/ljj/EI` 下执行即可。若数据保存在其他位置，使用 `--data-root` 指定实际路径。
 
 ```bash
-python prepare_data.py --data-root "/server/data/AHU-2025/Processed Data"
+python prepare_data.py
 ```
 
 生成 `artifacts/ahu_manifest.json`，包含有效帧相对路径、全部标签、分类目标、固定划分、类别数量及排除记录。
@@ -77,7 +85,7 @@ Processed Data 只提供帧文件夹，无法可靠识别哪些原始数据来�
 
 ```bash
 python analyze_redundancy.py data \
-  --data-root "/server/data/AHU-2025/Processed Data" \
+  --data-root "dataset/AHU-2025/Processed Data" \
   --output reports/redundancy
 ```
 
@@ -85,7 +93,7 @@ python analyze_redundancy.py data \
 
 ```bash
 python analyze_redundancy.py data \
-  --data-root "/server/data/AHU-2025/Processed Data" \
+  --data-root "dataset/AHU-2025/Processed Data" \
   --limit-samples 20 --max-frames 16 \
   --output reports/redundancy_preview
 ```
@@ -110,11 +118,11 @@ SSIM 在 64×64 灰度缩略图上计算，阈值默认 `0.90 0.95 0.98`。这�
 
 ```bash
 python train.py --pooling mean \
-  --data-root "/server/data/AHU-2025/Processed Data" \
+  --data-root "dataset/AHU-2025/Processed Data" \
   --output runs/mean_seed42
 
 python train.py --pooling attention \
-  --data-root "/server/data/AHU-2025/Processed Data" \
+  --data-root "dataset/AHU-2025/Processed Data" \
   --output runs/attention_seed42
 ```
 
@@ -124,7 +132,7 @@ python train.py --pooling attention \
 
 ```bash
 python train.py --pooling mean \
-  --data-root "/server/data/AHU-2025/Processed Data" \
+  --data-root "dataset/AHU-2025/Processed Data" \
   --encoder-weights "/server/weights/resnet18-f37072fd.pth" \
   --output runs/mean_seed42
 ```
@@ -143,7 +151,7 @@ python train.py --resume runs/mean_seed42/last.pt
 
 ```bash
 python evaluate.py --checkpoint runs/mean_seed42/best.pt \
-  --data-root "/server/data/AHU-2025/Processed Data" \
+  --data-root "dataset/AHU-2025/Processed Data" \
   --output reports/mean_validation
 ```
 
@@ -157,7 +165,7 @@ python evaluate.py --checkpoint runs/mean_seed42/best.pt \
 python analyze_redundancy.py predictions \
   --checkpoint runs/mean_seed42/best.pt \
   --checkpoint runs/attention_seed42/best.pt \
-  --data-root "/server/data/AHU-2025/Processed Data" \
+  --data-root "dataset/AHU-2025/Processed Data" \
   --output reports/repetition
 ```
 
