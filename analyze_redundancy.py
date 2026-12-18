@@ -3,6 +3,7 @@
 import argparse
 
 from ahu.common import load_config, new_output_dir, project_path
+from ahu.environment import require_dependencies
 
 
 def main():
@@ -29,6 +30,10 @@ def main():
     predictions.add_argument("--batch-size", type=int)
     predictions.add_argument("--copies", type=int, nargs="+", default=[0, 1, 2, 4, 8])
     args = parser.parse_args()
+    try:
+        require_dependencies(args.mode)
+    except RuntimeError as exc:
+        parser.error(str(exc))
     if args.mode == "data":
         from ahu.metadata import load_manifest
         from ahu.redundancy import analyze_data

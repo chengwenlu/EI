@@ -2,6 +2,8 @@
 
 import argparse
 
+from ahu.environment import require_dependencies
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -15,6 +17,10 @@ def main():
     args = parser.parse_args()
     if args.num_workers is not None and args.num_workers < 0:
         parser.error("num_workers must be nonnegative.")
+    try:
+        require_dependencies("evaluate")
+    except RuntimeError as exc:
+        parser.error(str(exc))
     from ahu.engine import run_evaluation
 
     run_evaluation(args.checkpoint, args.output, args.split, args.data_root, args.manifest, args.device, args.num_workers)

@@ -5,7 +5,6 @@ from __future__ import annotations
 from contextlib import nullcontext
 import copy
 import csv
-from importlib.metadata import version
 from pathlib import Path
 import platform
 import random
@@ -21,6 +20,7 @@ from tqdm import tqdm
 from .common import new_output_dir, project_path, write_json
 from .constants import CLASSES
 from .dataset import AHUDataset, collate_samples, seed_worker
+from .environment import package_version
 from .metadata import load_manifest
 from .metrics import classification_metrics, save_evaluation
 from .models import build_model
@@ -58,6 +58,12 @@ def make_loader(config: dict, manifest: dict, split: str, device: torch.device, 
 
 def autocast_context(device: torch.device, enabled: bool):
     return torch.autocast(device_type="cuda", dtype=torch.float16) if enabled and device.type == "cuda" else nullcontext()
+
+
+def create_grad_scaler(enabled: bool):
+    if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
+        return torch.amp.GradScaler("cuda", enabled=enabled)
+    return torch.cuda.amp.GradScaler(enabled=enabled)
 
 
 @torch.inference_mode()
@@ -125,7 +131,7 @@ def run_training(config: dict, resume: str | None = None):
     optimizer = torch.optim.AdamW(model.parameters(), lr=config["train"]["learning_rate"], weight_decay=config["train"]["weight_decay"])
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config["train"]["epochs"])
     amp = config["train"]["amp"] and device.type == "cuda"
-    scaler = torch.amp.GradScaler("cuda", enabled=amp) if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler") else torch.cuda.amp.GradScaler(enabled=amp)
+    scaler = create_grad_scaler(amp)
     start_epoch, best_score = 0, (-1.0, -1.0, -float("inf"))
     output = project_path(config["train"]["output"])
     if checkpoint:
@@ -151,7 +157,7 @@ def run_training(config: dict, resume: str | None = None):
         write_json(output / "environment.json", {
             "python": sys.version, "platform": platform.platform(), "device": str(device), "cuda": torch.version.cuda,
             "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else platform.processor(),
-            "packages": {name: version(name) for name in ("torch", "torchvision", "numpy", "Pillow", "PyYAML", "scikit-learn", "scikit-image", "matplotlib", "tqdm")},
+            "packages": {name: package_version(name) for name in ("torch", "torchvision", "numpy", "Pillow", "PyYAML", "scikit-learn", "scikit-image", "matplotlib", "tqdm")},
         })
     if start_epoch >= config["train"]["epochs"]:
         raise ValueError("Checkpoint has already completed the configured epochs.")

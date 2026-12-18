@@ -19,6 +19,7 @@
 ```text
 ahu/
   constants.py        官方类别顺序
+  environment.py      入口依赖检查、版本检查和推理自检
   metadata.py         样本解析、噪声过滤、固定划分与采样
   dataset.py          JPG 加载、归一化、有效帧掩码
   models.py           ResNet-18 与两个聚合基线
@@ -31,6 +32,7 @@ prepare_data.py
 train.py
 evaluate.py
 analyze_redundancy.py
+check_environment.py
 tests/
 requirements.txt
 requirements-dev.txt
@@ -49,11 +51,20 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-现有 `mvi` 环境包含 Python 3.8.20、PyTorch 2.4.1+cu118、torchvision 0.19.1+cu118、NumPy 1.24.1、scikit-learn 1.3.2、Matplotlib 3.7.5 和 Pillow 10.2.0。该环境使用项目依赖要求中的兼容版本，SSIM 分析还需要安装 scikit-image。
+现有 `mvi` 环境包含 Python 3.8.20、PyTorch 2.4.1+cu118、torchvision 0.19.1+cu118、NumPy 1.24.1、scikit-learn 1.3.2、Matplotlib 3.7.5 和 Pillow 10.2.0。该环境的科学计算依赖记录在 `requirements-server.txt`，其中补充了 SSIM 分析需要的 scikit-image 0.21.0。
 
 ```bash
-python -m pip install "scikit-image==0.21.0"
+python -m pip install -r requirements-server.txt
+python check_environment.py --smoke --device cuda --json reports/environment.json
 ```
+
+`check_environment.py` 汇总包版本、实际导入异常和所有实验模块的导入结果。`--smoke` 还检查 Pillow 图像处理、SSIM、无界面 PNG 绘图、两个 ResNet-18 基线的前向计算、NumPy 转换、指标、检查点加载，以及优化器和混合精度组件的初始化。检查使用合成输入和随机权重，执行模型前向计算。`--device cuda` 会实际验证 GPU 推理，CPU 环境可使用 `--device cpu`。
+
+可通过 `--profile prepare`、`--profile data`、`--profile train`、`--profile evaluate` 或 `--profile predictions` 检查单个入口。默认 `all` 检查所有运行依赖。各实验入口也会在导入其功能模块前汇总缺少的直接依赖，并显示安装命令。
+
+安装包名为 `scikit-image`，对应的 Python 导入名为 `skimage`。使用当前环境的 `python -m pip`，安装位置与运行脚本的解释器一致。训练日志中可选分析库的版本缺失会记录为 `null`。
+
+本地兼容性验证使用 Windows CPU 环境。Python 3.8.20、PyTorch 2.4.1、torchvision 0.19.1 配合 `requirements-server.txt` 中的科学计算库通过了全部 40 项测试，并试跑了 3 个真实样本的 SSIM 分析。Python 3.12 环境也通过全部 40 项测试。服务器上的 CUDA 推理由上述 `--device cuda` 自检命令验证。
 
 `argparse.BooleanOptionalAction` 和 `Path.is_relative_to` 从 Python 3.9 开始提供。脚本使用兼容 Python 3.8 的参数及路径处理方式，带类型注解的模块启用延迟求值。
 

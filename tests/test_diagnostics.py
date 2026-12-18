@@ -59,5 +59,5 @@ def test_entrypoint_imports_do_not_start_experiments(monkeypatch):
     monkeypatch.setattr(ahu.engine, "run_evaluation", forbidden)
     monkeypatch.setattr(ahu.redundancy, "analyze_data", forbidden)
     monkeypatch.setattr(ahu.robustness, "analyze_predictions", forbidden)
-    for module in ("train", "evaluate", "prepare_data", "analyze_redundancy"):
+    for module in ("train", "evaluate", "prepare_data", "analyze_redundancy", "check_environment"):
         importlib.import_module(module)

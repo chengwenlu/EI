@@ -3,6 +3,7 @@
 import argparse
 
 from ahu.common import load_config, project_path, write_json
+from ahu.environment import require_dependencies
 from ahu.metadata import make_manifest
 
 
@@ -15,6 +16,10 @@ def main():
     parser.add_argument("--verify-images", dest="verify_images", action="store_true", default=True)
     parser.add_argument("--no-verify-images", dest="verify_images", action="store_false")
     args = parser.parse_args()
+    try:
+        require_dependencies("prepare")
+    except RuntimeError as exc:
+        parser.error(str(exc))
     config = load_config(args.config)
     root = project_path(args.data_root or config["data"]["root"])
     output = project_path(args.output or config["data"]["manifest"])

@@ -4,6 +4,7 @@ import argparse
 import copy
 
 from ahu.common import load_config, project_path
+from ahu.environment import require_dependencies
 
 
 def main():
@@ -24,6 +25,10 @@ def main():
     parser.add_argument("--no-pretrained", dest="pretrained", action="store_false", default=None)
     parser.add_argument("--resume", help="Resume last.pt with its saved configuration and RNG state")
     args = parser.parse_args()
+    try:
+        require_dependencies("train")
+    except RuntimeError as exc:
+        parser.error(str(exc))
     # Heavy imports come after parse_args, so --help never loads a model.
     from ahu.engine import load_checkpoint, run_training
 
