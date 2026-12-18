@@ -10,6 +10,7 @@ from sklearn.metrics import classification_report, confusion_matrix, f1_score
 
 from .common import plotting_pyplot, write_json
 from .constants import CLASSES
+from .runtime import stage
 
 
 def classification_metrics(targets, logits) -> dict:
@@ -50,12 +51,15 @@ def save_evaluation(output: Path, metrics: dict, sample_ids: list[str], targets,
 
 
 def plot_confusion(matrix, path: Path):
-    plt = plotting_pyplot()
-    figure, axis = plt.subplots(figsize=(11, 9))
-    image = axis.imshow(matrix, cmap="Blues")
-    axis.set(xticks=range(len(CLASSES)), yticks=range(len(CLASSES)), xticklabels=CLASSES, yticklabels=CLASSES, xlabel="Prediction", ylabel="Target", title="AHU sample-level confusion matrix")
-    plt.setp(axis.get_xticklabels(), rotation=55, ha="right")
-    figure.colorbar(image, ax=axis)
-    figure.tight_layout()
-    figure.savefig(path, dpi=160)
-    plt.close(figure)
+    with stage(f"Rendering confusion matrix {path}"):
+        plt = plotting_pyplot()
+        figure, axis = plt.subplots(figsize=(11, 9))
+        try:
+            image = axis.imshow(matrix, cmap="Blues")
+            axis.set(xticks=range(len(CLASSES)), yticks=range(len(CLASSES)), xticklabels=CLASSES, yticklabels=CLASSES, xlabel="Prediction", ylabel="Target", title="AHU sample-level confusion matrix")
+            plt.setp(axis.get_xticklabels(), rotation=55, ha="right")
+            figure.colorbar(image, ax=axis)
+            figure.tight_layout()
+            figure.savefig(path, dpi=160)
+        finally:
+            plt.close(figure)

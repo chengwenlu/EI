@@ -20,6 +20,7 @@
 ahu/
   constants.py        官方类别顺序
   environment.py      入口依赖检查、版本检查和推理自检
+  runtime.py          初始化兼容处理与即时阶段日志
   metadata.py         样本解析、噪声过滤、固定划分与采样
   dataset.py          JPG 加载、归一化、有效帧掩码
   models.py           ResNet-18 与两个聚合基线
@@ -55,16 +56,18 @@ python -m pytest -q
 
 ```bash
 python -m pip install -r requirements-server.txt
-python check_environment.py --smoke --device cuda --json reports/environment.json
+python -u check_environment.py --smoke --device cuda:0 --json reports/environment.json
 ```
 
-`check_environment.py` 汇总包版本、实际导入异常和所有实验模块的导入结果。`--smoke` 还检查 Pillow 图像处理、SSIM、无界面 PNG 绘图、两个 ResNet-18 基线的前向计算、NumPy 转换、指标、检查点加载，以及优化器和混合精度组件的初始化。检查使用合成输入和随机权重，执行模型前向计算。`--device cuda` 会实际验证 GPU 推理，CPU 环境可使用 `--device cpu`。
+`check_environment.py` 逐项打印检查开始、结果和耗时，汇总包版本、实际导入异常和所有实验模块的导入结果。它先在独立子进程中检查训练、评估和三个分析命令的初始化路径，随后检查当前进程中的依赖与模块。每个启动检查默认限时 90 秒，可通过 `--startup-timeout` 调整。`--smoke` 还检查 Pillow 图像处理、SSIM、无界面 PNG 绘图、两个 ResNet-18 基线的前向计算、NumPy 转换、指标、检查点加载，以及优化器和混合精度组件的初始化。检查使用合成输入和随机权重，执行模型前向计算。`--device cuda:0` 会实际验证 GPU 0 推理，CPU 环境可使用 `--device cpu`。
 
-可通过 `--profile prepare`、`--profile data`、`--profile train`、`--profile evaluate` 或 `--profile predictions` 检查单个入口。默认 `all` 检查所有运行依赖。各实验入口也会在导入其功能模块前汇总缺少的直接依赖，并显示安装命令。
+可通过 `--profile prepare`、`--profile data`、`--profile plot`、`--profile train`、`--profile evaluate` 或 `--profile predictions` 检查单个入口。默认 `all` 检查所有运行依赖。各实验入口也会在导入其功能模块前汇总缺少的直接依赖，并显示安装命令。
+
+服务器的 `mvi` 环境已验证先加载 PyTorch 后，NumPy、Matplotlib 和模型前向计算能够完成。训练、评估和重复帧推理采用这一加载顺序。数据分析与补图在检测到已安装 PyTorch 时预先加载它，未安装 PyTorch 的环境可继续使用分析所需的 CPU 依赖。具体底层动态库原因仍需原生调用栈定位。
 
 安装包名为 `scikit-image`，对应的 Python 导入名为 `skimage`。使用当前环境的 `python -m pip`，安装位置与运行脚本的解释器一致。训练日志中可选分析库的版本缺失会记录为 `null`。
 
-本地兼容性验证使用 Windows CPU 环境。Python 3.8.20、PyTorch 2.4.1、torchvision 0.19.1 配合 `requirements-server.txt` 中的科学计算库通过了全部 40 项测试，并试跑了 3 个真实样本的 SSIM 分析。Python 3.12 环境也通过全部 40 项测试。服务器上的 CUDA 推理由上述 `--device cuda` 自检命令验证。
+本地兼容性验证使用 Windows CPU 环境。Python 3.8.20、PyTorch 2.4.1、torchvision 0.19.1 配合 `requirements-server.txt` 中的科学计算库通过全部 66 项测试，Python 3.12 环境同样通过全部 66 项测试。两个环境的命令行自检及已有真实样本统计补图也已通过。测试覆盖独立进程导入顺序、即时日志、已有统计补图和两个模型的前向计算。服务器上的 CUDA 推理由上述 `--device cuda:0` 自检命令验证。
 
 `argparse.BooleanOptionalAction` 和 `Path.is_relative_to` 从 Python 3.9 开始提供。脚本使用兼容 Python 3.8 的参数及路径处理方式，带类型注解的模块启用延迟求值。
 
@@ -121,6 +124,16 @@ SSIM 在 64×64 灰度缩略图上计算，阈值默认 `0.90 0.95 0.98`。这�
 - `similar_pairs.jpg` 与 `example_pairs.json` 提供原尺寸帧示例和路径，便于人工核对。
 - `cross_sample_duplicates.json` 记录不同样本之间的精确重复内容及所在划分。程序保留已经确认的固定划分，报告是否存在跨集合精确重复。
 
+### 从已有统计文件补图
+
+已有 `summary.json` 和 `per_sample.csv` 时，可直接生成 `similarity_distributions.png`。
+
+```bash
+python -u analyze_redundancy.py plot --input reports/redundancy
+```
+
+补图读取保存的阈值与覆盖率，复用原统计文件。单帧样本的空统计值继续排除。也可用 `--output reports/redundancy_replot` 指定图片输出目录。输入文件缺失、损坏或样本数不一致时，命令会显示具体文件和错误。
+
 高 SSIM 只支持“存在高相似帧”这一观察。静态界面和文字也会提高相似度，相似的病灶帧可能有诊断价值，需结合原图示例判断。逐样本汇总按样本等权计算，长视频不会仅因帧对更多而获得更高统计权重。
 
 ## 训练两个基线
@@ -138,6 +151,30 @@ python train.py --pooling attention \
 ```
 
 两者共用固定索引、ResNet-18、224×224 输入和训练设置。训练按 8 个时间段各随机取一帧，按样本 ID、epoch 和 seed 确定随机性。验证按同一分段规则固定取中间帧。不足 8 帧时保留所有不同帧，并以掩码排除补齐位置。补齐位置也不会进入编码器，避免影响 BatchNorm。
+
+### 更新代码后重新启动
+
+服务器更新代码后，先核对仍在运行的旧任务。旧进程使用启动时加载的代码，需结束对应旧任务后重新启动。
+
+```bash
+cd /mnt/nas/yizheng/ljj/EI
+ps -u "$USER" -o pid,ppid,stat,etime,pcpu,args | grep -E '[t]rain.py|[a]nalyze_redundancy.py'
+ls -ld runs/mean_seed42 runs/attention_seed42
+```
+
+核对当前 PID 与命令后，可在原终端用 Ctrl+C 结束对应旧任务。若原终端持续无响应，在另一终端对已核对的 PID 执行 `kill -KILL PID`。重新启动前，已有实验结果的目录需使用新的输出目录，已有检查点的实验可通过 `--resume` 恢复。
+
+在两个终端分别启动平均池化与注意力基线。
+
+```bash
+python -u train.py --pooling mean --device cuda:0 --output runs/mean_seed42
+```
+
+```bash
+python -u train.py --pooling attention --device cuda:1 --output runs/attention_seed42
+```
+
+启动日志依次显示模块导入、配置与索引读取、预训练权重初始化、设备初始化和训练开始，每个阶段立即刷新并显示耗时。每轮保存结果、绘图及保存检查点时也显示阶段日志。
 
 默认使用 ImageNet-1K 预训练权重及其归一化参数，首次训练可能下载权重。离线服务器可提供官方 torchvision ResNet-18 的完整 state_dict。
 
@@ -192,4 +229,4 @@ python analyze_redundancy.py predictions \
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-本地检查不会调用训练入口。数据、虚拟环境、检查点和实验报告都已加入 Git 忽略规则。
+本地检查覆盖正式入口的初始化、合成数据处理和模型前向计算。数据、虚拟环境、检查点和实验报告都已加入 Git 忽略规则。

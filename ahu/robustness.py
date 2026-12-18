@@ -6,8 +6,8 @@ import copy
 import csv
 from pathlib import Path
 
-import numpy as np
 import torch
+import numpy as np
 from tqdm import tqdm
 
 from .common import plotting_pyplot, project_path, stable_seed, write_json
@@ -15,6 +15,7 @@ from .constants import CLASSES
 from .engine import load_checkpoint, make_loader, model_from_checkpoint, resolve_device, validate_checkpoint_manifest
 from .metadata import load_manifest
 from .metrics import classification_metrics, probabilities, save_evaluation
+from .runtime import stage
 
 
 def select_anchors(sample_ids: list[str], mask: torch.Tensor, seed: int = 42) -> torch.Tensor:
@@ -44,9 +45,11 @@ def analyze_predictions(checkpoint_paths: list[str], output: Path, data_root: st
     if any(k < 0 for k in copies):
         raise ValueError("Repeated frame counts must be nonnegative.")
     device = resolve_device(device_name)
-    first = load_checkpoint(checkpoint_paths[0])
+    with stage(f"Reading checkpoint {project_path(checkpoint_paths[0])}"):
+        first = load_checkpoint(checkpoint_paths[0])
     manifest_file = project_path(manifest_path) if manifest_path else project_path(checkpoint_paths[0]).parent / "manifest.json"
-    manifest = load_manifest(manifest_file)
+    with stage(f"Reading manifest {manifest_file}"):
+        manifest = load_manifest(manifest_file)
     first_config = first["config"]
     reports = []
     for number, checkpoint_path in enumerate(checkpoint_paths):
@@ -61,7 +64,8 @@ def analyze_predictions(checkpoint_paths: list[str], output: Path, data_root: st
         if batch_size is not None:
             config["train"]["batch_size"] = batch_size
         _, loader = make_loader(config, manifest, split, device, training=False)
-        model = model_from_checkpoint(checkpoint, device)
+        with stage(f"Initializing repetition model {number + 1} on {device}"):
+            model = model_from_checkpoint(checkpoint, device)
         label = f"{number + 1:02d}_{config['model']['pooling']}"
         folder = output / label
         folder.mkdir(parents=True)
@@ -108,7 +112,8 @@ def analyze_predictions(checkpoint_paths: list[str], output: Path, data_root: st
         base_metrics = classification_metrics(targets, base_logits)
         baseline_folder = folder / "baseline"
         baseline_folder.mkdir()
-        save_evaluation(baseline_folder, base_metrics, sample_ids, targets, base_logits)
+        with stage(f"Saving baseline predictions to {baseline_folder}"):
+            save_evaluation(baseline_folder, base_metrics, sample_ids, targets, base_logits)
         conditions = []
         for k in copies:
             logits = np.concatenate(logits_by_copies[k])
@@ -124,14 +129,17 @@ def analyze_predictions(checkpoint_paths: list[str], output: Path, data_root: st
             writer.writeheader()
             writer.writerows(rows)
         report = {"model": label, "checkpoint": str(project_path(checkpoint_path)), "split": split, "num_samples": len(targets), "uniform_repetition_max_logit_error": max_control_error, "conditions": conditions}
-        write_json(folder / "summary.json", report)
+        with stage(f"Saving repetition statistics to {folder}"):
+            write_json(folder / "summary.json", report)
         reports.append(report)
         del model
     summary = {"manifest_fingerprint": manifest["fingerprint"], "anchor_seed": 42, "extra_copies": copies, "models": reports,
                "interpretation": "Frames are preserved and copies of a deterministic existing frame are appended. Cached eval-mode frame embeddings are repeated, which is equivalent for these independent ResNet frame encoders. Prediction sensitivity alone does not prove naturally occurring similar frames are harmful. Metrics are validation results when split=val."}
-    write_json(output / "summary.json", summary)
-    plot_prediction_changes(reports, output)
-    print(f"Prediction sensitivity report saved to {output}. No parameters were updated.")
+    with stage(f"Saving repetition summary to {output}"):
+        write_json(output / "summary.json", summary)
+    with stage(f"Rendering prediction changes {output / 'prediction_changes.png'}"):
+        plot_prediction_changes(reports, output)
+    print(f"Prediction sensitivity report saved to {output}.", flush=True)
     return summary
 
 

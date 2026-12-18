@@ -5,6 +5,7 @@ import copy
 
 from ahu.common import load_config, project_path
 from ahu.environment import require_dependencies
+from ahu.runtime import stage
 
 
 def main():
@@ -24,15 +25,20 @@ def main():
     parser.add_argument("--pretrained", dest="pretrained", action="store_true", default=None)
     parser.add_argument("--no-pretrained", dest="pretrained", action="store_false", default=None)
     parser.add_argument("--resume", help="Resume last.pt with its saved configuration and RNG state")
+    parser.add_argument("--check-startup", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         require_dependencies("train")
     except RuntimeError as exc:
         parser.error(str(exc))
     # Heavy imports come after parse_args, so --help never loads a model.
-    from ahu.engine import load_checkpoint, run_training
+    with stage("Importing training modules (PyTorch first)"):
+        from ahu.engine import load_checkpoint, run_training
+    if args.check_startup:
+        return
 
-    config = copy.deepcopy(load_checkpoint(args.resume)["config"]) if args.resume else load_config(args.config)
+    with stage("Reading training configuration"):
+        config = copy.deepcopy(load_checkpoint(args.resume)["config"]) if args.resume else load_config(args.config)
     if args.resume:
         run_dir = project_path(args.resume).parent
         config["data"]["manifest"] = str(run_dir / "manifest.json")

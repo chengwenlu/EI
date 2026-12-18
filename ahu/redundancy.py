@@ -5,7 +5,14 @@ from __future__ import annotations
 from collections import defaultdict
 import csv
 import hashlib
+import json
+import math
 from pathlib import Path
+import tempfile
+
+from .runtime import preload_optional_torch, stage
+
+preload_optional_torch()
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
@@ -72,18 +79,84 @@ def save_contact_sheet(root: Path, pairs: list[dict], path: Path):
 
 
 def plot_distributions(rows: list[dict], thresholds: list[float], output: Path):
-    plt = plotting_pyplot()
-    figure, axes = plt.subplots(2, len(thresholds), figsize=(5 * len(thresholds), 7), squeeze=False)
-    for row, view in enumerate(("sequence", "model_input")):
-        for column, threshold in enumerate(thresholds):
-            key = f"{view}_ssim_{threshold:.2f}_coverage"
-            values = [r[key] for r in rows if r[key] is not None]
-            axis = axes[row, column]
-            axis.hist(values, bins=np.linspace(0, 1, 21), edgecolor="white")
-            axis.set(xlabel="Fraction of frames with a similar peer", ylabel="Samples", title=f"{view}, SSIM >= {threshold:.2f}", xlim=(0, 1))
-    figure.tight_layout()
-    figure.savefig(output / "similarity_distributions.png", dpi=150)
-    plt.close(figure)
+    path = output / "similarity_distributions.png"
+    temporary = None
+    with stage(f"Rendering distribution plot {path}"):
+        plt = plotting_pyplot()
+        figure, axes = plt.subplots(2, len(thresholds), figsize=(5 * len(thresholds), 7), squeeze=False)
+        try:
+            for row, view in enumerate(("sequence", "model_input")):
+                for column, threshold in enumerate(thresholds):
+                    key = f"{view}_ssim_{threshold:.2f}_coverage"
+                    values = [r[key] for r in rows if r[key] is not None]
+                    axis = axes[row, column]
+                    axis.hist(values, bins=np.linspace(0, 1, 21), edgecolor="white")
+                    axis.set(xlabel="Fraction of frames with a similar peer", ylabel="Samples", title=f"{view}, SSIM >= {threshold:.2f}", xlim=(0, 1))
+            figure.tight_layout()
+            with tempfile.NamedTemporaryFile(dir=output, prefix=".similarity_distributions-", suffix=".tmp", delete=False) as handle:
+                temporary = Path(handle.name)
+            figure.savefig(temporary, format="png", dpi=150)
+            temporary.replace(path)
+        finally:
+            plt.close(figure)
+            if temporary is not None and temporary.exists():
+                temporary.unlink()
+    return path
+
+
+def restore_distribution_plot(input_dir: Path, output: Path | None = None) -> Path:
+    """Render saved coverage statistics using the original report thresholds."""
+    input_dir = Path(input_dir)
+    summary_path = input_dir / "summary.json"
+    csv_path = input_dir / "per_sample.csv"
+    with stage(f"Reading saved statistics from {input_dir}"):
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Cannot read {summary_path}. {exc}") from exc
+        if not isinstance(summary, dict):
+            raise ValueError(f"Invalid {summary_path}. Expected a JSON object.")
+        thresholds = summary.get("thresholds")
+        if not isinstance(thresholds, list) or not thresholds:
+            raise ValueError(f"Invalid {summary_path}. Expected a nonempty thresholds list.")
+        if any(type(value) not in (int, float) or not math.isfinite(value) or not -1 <= value <= 1 for value in thresholds):
+            raise ValueError(f"Invalid {summary_path}. SSIM thresholds must be finite numbers in [-1,1].")
+        if len({f"{value:.2f}" for value in thresholds}) != len(thresholds):
+            raise ValueError(f"Invalid {summary_path}. Threshold column names must be distinct.")
+        sample_count = summary.get("num_samples")
+        if type(sample_count) is not int or sample_count < 1:
+            raise ValueError(f"Invalid {summary_path}. num_samples must be a positive integer.")
+        keys = [f"{view}_ssim_{threshold:.2f}_coverage"
+                for view in ("sequence", "model_input") for threshold in thresholds]
+        rows = []
+        try:
+            with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle, strict=True)
+                fields = reader.fieldnames or []
+                if len(set(fields)) != len(fields):
+                    raise ValueError("Duplicate CSV column names")
+                missing = set(keys) - set(fields)
+                if missing:
+                    raise ValueError(f"Missing coverage columns {', '.join(sorted(missing))}")
+                for number, saved in enumerate(reader, start=2):
+                    if None in saved:
+                        raise ValueError(f"Too many values on CSV row {number}")
+                    row = {}
+                    for key in keys:
+                        value = saved[key]
+                        if value is None:
+                            raise ValueError(f"Missing {key} on CSV row {number}")
+                        row[key] = float(value) if value.strip() else None
+                        if row[key] is not None and (not math.isfinite(row[key]) or not 0 <= row[key] <= 1):
+                            raise ValueError(f"Invalid coverage {value!r} for {key} on CSV row {number}")
+                    rows.append(row)
+        except (OSError, ValueError, csv.Error) as exc:
+            raise ValueError(f"Cannot read {csv_path}. {exc}") from exc
+        if len(rows) != sample_count:
+            raise ValueError(f"Invalid {csv_path}. Expected {sample_count} samples from summary.json, found {len(rows)}.")
+    output = Path(output) if output is not None else input_dir
+    output.mkdir(parents=True, exist_ok=True)
+    return plot_distributions(rows, thresholds, output)
 
 
 def analyze_data(manifest: dict, root: Path, output: Path, split: str = "all", num_frames: int = 8, max_frames: int = 64, thresholds: tuple[float, ...] = (0.90, 0.95, 0.98), limit_samples: int | None = None, thumbnail_size: int = 64):
@@ -133,13 +206,15 @@ def analyze_data(manifest: dict, root: Path, output: Path, split: str = "all", n
         rows.append(row)
     if not rows:
         raise ValueError("No samples selected for analysis.")
-    with (output / "per_sample.csv").open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    with stage(f"Saving per-sample statistics to {output / 'per_sample.csv'}"):
+        with (output / "per_sample.csv").open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
     cross_sample = [{"decoded_sha256": key, "sample_ids": sorted(ids, key=int), "splits": sorted({split_by_id[i] for i in ids})}
                     for key, ids in hash_samples.items() if len(ids) > 1]
-    write_json(output / "cross_sample_duplicates.json", cross_sample)
+    with stage("Saving cross-sample duplicate records"):
+        write_json(output / "cross_sample_duplicates.json", cross_sample)
     summary = {
         "manifest_fingerprint": manifest["fingerprint"], "split": split, "limit_samples": limit_samples,
         "num_samples": len(rows), "num_frames": sum(r["num_valid_frames"] for r in rows),
@@ -158,10 +233,12 @@ def analyze_data(manifest: dict, root: Path, output: Path, split: str = "all", n
             "frame_coverage_per_sample": describe(r[f"{view}_ssim_{threshold:.2f}_coverage"] for r in rows),
             "pair_fraction_per_sample": describe(r[f"{view}_ssim_{threshold:.2f}_pair_fraction"] for r in rows),
         } for threshold in thresholds}
-    write_json(output / "summary.json", summary)
+    with stage(f"Saving analysis summary to {output / 'summary.json'}"):
+        write_json(output / "summary.json", summary)
     pairs = sorted(top_pairs, key=lambda item: (-item["ssim"], int(item["sample_id"])))[:8]
-    write_json(output / "example_pairs.json", pairs)
-    save_contact_sheet(root, pairs, output / "similar_pairs.jpg")
+    with stage("Saving similar-frame examples"):
+        write_json(output / "example_pairs.json", pairs)
+        save_contact_sheet(root, pairs, output / "similar_pairs.jpg")
     plot_distributions(rows, thresholds, output)
-    print(f"Similarity report saved to {output}. This command did not train a model.")
+    print(f"Similarity report saved to {output}.", flush=True)
     return summary

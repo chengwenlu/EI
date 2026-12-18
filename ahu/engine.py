@@ -11,8 +11,9 @@ import random
 import sys
 import time
 
-import numpy as np
+# The server mvi environment requires PyTorch initialization before NumPy.
 import torch
+import numpy as np
 from torch import nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
@@ -24,6 +25,7 @@ from .environment import package_version
 from .metadata import load_manifest
 from .metrics import classification_metrics, save_evaluation
 from .models import build_model
+from .runtime import stage
 
 
 def resolve_device(value: str) -> torch.device:
@@ -116,20 +118,38 @@ def atomic_checkpoint(path: Path, checkpoint: dict):
 
 def run_training(config: dict, resume: str | None = None):
     config = copy.deepcopy(config)
-    device = resolve_device(config["train"]["device"])
-    manifest = load_manifest(project_path(config["data"]["manifest"]))
-    checkpoint = load_checkpoint(resume) if resume else None
+    with stage(f"Selecting device {config['train']['device']}"):
+        device = resolve_device(config["train"]["device"])
+    with stage(f"Reading manifest {project_path(config['data']['manifest'])}"):
+        manifest = load_manifest(project_path(config["data"]["manifest"]))
+    print(f"Samples train={len(manifest['splits']['train'])}, validation={len(manifest['splits']['val'])}", flush=True)
+    checkpoint = None
+    if resume:
+        with stage(f"Reading checkpoint {project_path(resume)}"):
+            checkpoint = load_checkpoint(resume)
     if checkpoint:
         validate_checkpoint_manifest(checkpoint, manifest)
         if config["model"] != checkpoint["config"]["model"]:
             raise ValueError("Resume requires the checkpoint's model configuration.")
-    seed_everything(config["train"]["seed"])
-    generator = torch.Generator().manual_seed(config["train"]["seed"])
-    train_set, train_loader = make_loader(config, manifest, "train", device, True, generator)
-    _, val_loader = make_loader(config, manifest, "val", device, False)
-    model = build_model(config, initialize_encoder=not bool(checkpoint)).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=config["train"]["learning_rate"], weight_decay=config["train"]["weight_decay"])
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config["train"]["epochs"])
+    with stage("Initializing random seeds and data loaders"):
+        seed_everything(config["train"]["seed"])
+        generator = torch.Generator().manual_seed(config["train"]["seed"])
+        train_set, train_loader = make_loader(config, manifest, "train", device, True, generator)
+        _, val_loader = make_loader(config, manifest, "val", device, False)
+    weights = config["model"].get("encoder_weights")
+    if checkpoint:
+        weights = "checkpoint configuration"
+    elif not weights:
+        weights = "ImageNet weights, downloaded if uncached" if config["model"]["pretrained"] else "random weights"
+    with stage(f"Initializing {config['model']['pooling']} model with {weights}"):
+        model = build_model(config, initialize_encoder=not bool(checkpoint))
+    with stage(f"Initializing model on device {device}"):
+        model = model.to(device)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+    with stage("Initializing optimizer and scheduler"):
+        optimizer = torch.optim.AdamW(model.parameters(), lr=config["train"]["learning_rate"], weight_decay=config["train"]["weight_decay"])
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config["train"]["epochs"])
     amp = config["train"]["amp"] and device.type == "cuda"
     scaler = create_grad_scaler(amp)
     start_epoch, best_score = 0, (-1.0, -1.0, -float("inf"))
@@ -152,17 +172,19 @@ def run_training(config: dict, resume: str | None = None):
             torch.cuda.set_rng_state_all(checkpoint["rng"]["cuda"])
     else:
         output = new_output_dir(output)
-        write_json(output / "config.json", config)
-        write_json(output / "manifest.json", manifest)
-        write_json(output / "environment.json", {
-            "python": sys.version, "platform": platform.platform(), "device": str(device), "cuda": torch.version.cuda,
-            "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else platform.processor(),
-            "packages": {name: package_version(name) for name in ("torch", "torchvision", "numpy", "Pillow", "PyYAML", "scikit-learn", "scikit-image", "matplotlib", "tqdm")},
-        })
+        with stage(f"Saving experiment configuration to {output}"):
+            write_json(output / "config.json", config)
+            write_json(output / "manifest.json", manifest)
+            write_json(output / "environment.json", {
+                "python": sys.version, "platform": platform.platform(), "device": str(device), "cuda": torch.version.cuda,
+                "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else platform.processor(),
+                "packages": {name: package_version(name) for name in ("torch", "torchvision", "numpy", "Pillow", "PyYAML", "scikit-learn", "scikit-image", "matplotlib", "tqdm")},
+            })
     if start_epoch >= config["train"]["epochs"]:
         raise ValueError("Checkpoint has already completed the configured epochs.")
     history_path = output / "history.csv"
     fields = ["epoch", "train_loss", "val_loss", "top1", "top3", "top5", "macro_f1", "learning_rate", "seconds"]
+    print(f"[START] Training on {device}, epochs {start_epoch + 1}-{config['train']['epochs']}, batch size {config['train']['batch_size']}", flush=True)
     for epoch in range(start_epoch, config["train"]["epochs"]):
         started = time.monotonic()
         train_set.set_epoch(epoch)
@@ -196,7 +218,8 @@ def run_training(config: dict, resume: str | None = None):
         improved = score > best_score
         if improved:
             best_score = score
-            save_evaluation(output, metrics, sample_ids, targets, logits)
+            with stage(f"Saving best validation results for epoch {epoch + 1}"):
+                save_evaluation(output, metrics, sample_ids, targets, logits)
         state = {
             "format_version": 1, "classes": list(CLASSES), "config": config,
             "manifest_fingerprint": manifest["fingerprint"], "epoch": epoch,
@@ -204,29 +227,34 @@ def run_training(config: dict, resume: str | None = None):
             "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(),
             "rng": {"python": random.getstate(), "numpy": np.random.get_state(), "torch": torch.get_rng_state(), "loader": generator.get_state(), "cuda": torch.cuda.get_rng_state_all() if device.type == "cuda" else None},
         }
-        atomic_checkpoint(output / "last.pt", state)
-        if improved:
-            atomic_checkpoint(output / "best.pt", state)
-        print(f"Epoch {epoch + 1}: loss={row['train_loss']:.4f}, val Top-3={metrics['top3']:.4f}, Macro-F1={metrics['macro_f1']:.4f}")
+        with stage(f"Saving checkpoints for epoch {epoch + 1}"):
+            atomic_checkpoint(output / "last.pt", state)
+            if improved:
+                atomic_checkpoint(output / "best.pt", state)
+        print(f"Epoch {epoch + 1} loss={row['train_loss']:.4f}, val Top-3={metrics['top3']:.4f}, Macro-F1={metrics['macro_f1']:.4f}, elapsed={row['seconds']:.2f}s", flush=True)
 
 
 def run_evaluation(checkpoint_path: str, output_path: str, split: str = "val", data_root: str | None = None, manifest_path: str | None = None, device_name: str = "auto", num_workers: int | None = None):
-    checkpoint = load_checkpoint(checkpoint_path)
+    with stage(f"Reading checkpoint {project_path(checkpoint_path)}"):
+        checkpoint = load_checkpoint(checkpoint_path)
     config = copy.deepcopy(checkpoint["config"])
     if data_root:
         config["data"]["root"] = data_root
     manifest_file = project_path(manifest_path) if manifest_path else project_path(checkpoint_path).parent / "manifest.json"
-    manifest = load_manifest(manifest_file)
-    validate_checkpoint_manifest(checkpoint, manifest)
+    with stage(f"Reading manifest {manifest_file}"):
+        manifest = load_manifest(manifest_file)
+        validate_checkpoint_manifest(checkpoint, manifest)
     if num_workers is not None:
         config["data"]["num_workers"] = num_workers
     device = resolve_device(device_name)
     _, loader = make_loader(config, manifest, split, device)
-    model = model_from_checkpoint(checkpoint, device)
+    with stage(f"Initializing evaluation model on {device}"):
+        model = model_from_checkpoint(checkpoint, device)
     output = new_output_dir(output_path)
     metrics, sample_ids, targets, logits = infer(model, loader, device, amp=False)
     metrics["split"] = split
     metrics["checkpoint"] = str(project_path(checkpoint_path))
     metrics["manifest_fingerprint"] = manifest["fingerprint"]
-    save_evaluation(output, metrics, sample_ids, targets, logits)
-    print(f"Evaluation saved to {output}; Top-3={metrics['top3']:.4f}, Macro-F1={metrics['macro_f1']:.4f}")
+    with stage(f"Saving evaluation results to {output}"):
+        save_evaluation(output, metrics, sample_ids, targets, logits)
+    print(f"Evaluation saved to {output}, Top-3={metrics['top3']:.4f}, Macro-F1={metrics['macro_f1']:.4f}", flush=True)

@@ -6,10 +6,15 @@ import importlib
 import importlib.util
 from importlib import metadata
 import io
+import math
+import os
 import platform
+import subprocess
 import sys
+import time
 
 from .common import PROJECT_ROOT
+from .runtime import preload_optional_torch, stage
 
 DEPENDENCIES = {
     "torch": "torch",
@@ -26,6 +31,7 @@ DEPENDENCIES = {
 PROFILES = {
     "prepare": ("numpy", "Pillow", "PyYAML", "scikit-learn"),
     "data": ("numpy", "Pillow", "PyYAML", "scikit-image", "matplotlib", "tqdm"),
+    "plot": ("numpy", "Pillow", "scikit-image", "matplotlib", "tqdm"),
     "train": ("torch", "torchvision", "numpy", "Pillow", "PyYAML", "scikit-learn", "matplotlib", "tqdm"),
     "evaluate": ("torch", "torchvision", "numpy", "Pillow", "scikit-learn", "matplotlib", "tqdm"),
     "predictions": ("torch", "torchvision", "numpy", "Pillow", "scikit-learn", "matplotlib", "tqdm"),
@@ -34,9 +40,17 @@ PROFILES = {
 PROJECT_MODULES = {
     "prepare": ("ahu.metadata", "prepare_data"),
     "data": ("ahu.redundancy", "analyze_redundancy"),
+    "plot": ("ahu.redundancy", "analyze_redundancy"),
     "train": ("ahu.dataset", "ahu.models", "ahu.metrics", "ahu.engine", "train"),
     "evaluate": ("ahu.dataset", "ahu.models", "ahu.metrics", "ahu.engine", "evaluate"),
     "predictions": ("ahu.robustness", "analyze_redundancy"),
+}
+STARTUP_ARGUMENTS = {
+    "train": ("train.py",),
+    "evaluate": ("evaluate.py", "--checkpoint", "unused.pt", "--output", "unused"),
+    "data": ("analyze_redundancy.py", "data"),
+    "plot": ("analyze_redundancy.py", "plot", "--input", "unused"),
+    "predictions": ("analyze_redundancy.py", "predictions", "--checkpoint", "unused.pt"),
 }
 
 
@@ -67,12 +81,34 @@ def require_dependencies(profile: str):
         raise RuntimeError("\n".join(lines))
 
 
-def _record_check(checks: list, name: str, operation):
+def _record_check(checks: list, name: str, operation, on_result=None):
+    started = time.monotonic()
+    if on_result is not None:
+        print(f"[CHECK] {name}", flush=True)
     try:
         detail = operation()
-        checks.append({"name": name, "ok": True, "detail": detail})
+        item = {"name": name, "ok": True, "detail": detail}
     except Exception as exc:
-        checks.append({"name": name, "ok": False, "detail": f"{type(exc).__name__}: {exc}"})
+        item = {"name": name, "ok": False, "detail": f"{type(exc).__name__}: {exc}"}
+    item["seconds"] = time.monotonic() - started
+    checks.append(item)
+    if on_result is not None:
+        on_result(item)
+
+
+def _check_startup(profile: str, timeout: float):
+    """Exercise the CLI import path before any data or model initialization."""
+    arguments = STARTUP_ARGUMENTS[profile]
+    command = [sys.executable, "-u", str(PROJECT_ROOT / arguments[0]), *arguments[1:], "--check-startup"]
+    child_env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    try:
+        result = subprocess.run(command, cwd=str(PROJECT_ROOT), env=child_env, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Fresh {profile} startup exceeded {timeout:g}s. Last output {exc.stdout!r} {exc.stderr!r}") from exc
+    if result.returncode:
+        raise RuntimeError(f"Fresh {profile} startup exited with {result.returncode}.\n{result.stdout}\n{result.stderr}")
+    return f"Fresh process passed {' '.join(command[2:])}"
 
 
 def _check_package(package: str, specifications: dict):
@@ -125,8 +161,8 @@ def _plot_smoke():
 
 
 def _model_smoke(device_name: str):
-    import numpy as np
     import torch
+    import numpy as np
     from .engine import autocast_context, create_grad_scaler, resolve_device
     from .metrics import classification_metrics
     from .models import FrameClassifier
@@ -136,12 +172,16 @@ def _model_smoke(device_name: str):
     torch.set_num_threads(1)
     try:
         with torch.inference_mode():
-            frames = torch.zeros(1, 2, 3, 32, 32, device=device)
-            mask = torch.tensor([[True, False]], device=device)
+            with stage(f"Initializing synthetic inputs on {device}"):
+                frames = torch.zeros(1, 2, 3, 32, 32, device=device)
+                mask = torch.tensor([[True, False]], device=device)
             for pooling in ("mean", "attention"):
-                model = FrameClassifier(pretrained=False, pooling=pooling).to(device).eval()
-                with autocast_context(device, device.type == "cuda"):
-                    result = model(frames, mask)
+                with stage(f"Checking {pooling} ResNet-18 forward on {device}"):
+                    model = FrameClassifier(pretrained=False, pooling=pooling).to(device).eval()
+                    with autocast_context(device, device.type == "cuda"):
+                        result = model(frames, mask)
+                    if device.type == "cuda":
+                        torch.cuda.synchronize(device)
                 logits = result["logits"].float().cpu().numpy()
                 if logits.shape != (1, 13) or not np.isfinite(logits).all():
                     raise RuntimeError(f"Unexpected {pooling} predictions.")
@@ -158,7 +198,9 @@ def _model_smoke(device_name: str):
     return f"Both ResNet-18 baselines, metrics, checkpoint loading and optimizer initialization succeeded on {device}"
 
 
-def inspect_environment(profile: str = "all", smoke: bool = False, device: str = "auto") -> dict:
+def inspect_environment(profile: str = "all", smoke: bool = False, device: str = "auto", on_result=None, startup_timeout: float = 90.0) -> dict:
+    if not math.isfinite(startup_timeout) or startup_timeout <= 0:
+        raise ValueError("startup_timeout must be finite and positive.")
     report = {
         "executable": sys.executable,
         "python": platform.python_version(),
@@ -167,7 +209,20 @@ def inspect_environment(profile: str = "all", smoke: bool = False, device: str =
         "checks": [],
     }
     checks = report["checks"]
-    checks.append({"name": "Python", "ok": sys.version_info >= (3, 8), "detail": "Python >=3.8 is required"})
+    python_check = {"name": "Python", "ok": sys.version_info >= (3, 8), "detail": "Python >=3.8 is required", "seconds": 0.0}
+    checks.append(python_check)
+    if on_result is not None:
+        on_result(python_check)
+    startup_profiles = tuple(STARTUP_ARGUMENTS) if profile == "all" else (profile,)
+    for startup_profile in startup_profiles:
+        if startup_profile in STARTUP_ARGUMENTS:
+            _record_check(checks, f"Fresh startup {startup_profile}",
+                          lambda name=startup_profile: _check_startup(name, startup_timeout), on_result)
+    if profile in ("data", "plot"):
+        _record_check(checks, "Optional PyTorch preload", preload_optional_torch, on_result)
+        if not checks[-1]["ok"]:
+            report["ok"] = False
+            return report
     specifications = {}
     try:
         from packaging.requirements import Requirement
@@ -177,9 +232,12 @@ def inspect_environment(profile: str = "all", smoke: bool = False, device: str =
                 requirement = Requirement(line)
                 specifications[requirement.name.lower().replace("_", "-")] = requirement
     except Exception as exc:
-        checks.append({"name": "Dependency specifications", "ok": False, "detail": f"{type(exc).__name__}: {exc}"})
+        item = {"name": "Dependency specifications", "ok": False, "detail": f"{type(exc).__name__}: {exc}", "seconds": 0.0}
+        checks.append(item)
+        if on_result is not None:
+            on_result(item)
     for package in PROFILES[profile]:
-        _record_check(checks, package, lambda package=package: _check_package(package, specifications))
+        _record_check(checks, package, lambda package=package: _check_package(package, specifications), on_result)
     dependencies_ok = all(item["ok"] for item in checks)
     if dependencies_ok:
         if profile == "all":
@@ -191,14 +249,14 @@ def inspect_environment(profile: str = "all", smoke: bool = False, device: str =
         else:
             modules = PROJECT_MODULES[profile]
         for module in modules:
-            _record_check(checks, module, lambda module=module: str(importlib.import_module(module).__file__))
+            _record_check(checks, module, lambda module=module: str(importlib.import_module(module).__file__), on_result)
         if smoke and all(item["ok"] for item in checks):
-            _record_check(checks, "Image operations", _image_smoke)
+            _record_check(checks, "Image operations", _image_smoke, on_result)
             if "matplotlib" in PROFILES[profile]:
-                _record_check(checks, "Plot rendering", _plot_smoke)
+                _record_check(checks, "Plot rendering", _plot_smoke, on_result)
             if "scikit-image" in PROFILES[profile]:
-                _record_check(checks, "SSIM analysis", _ssim_smoke)
+                _record_check(checks, "SSIM analysis", _ssim_smoke, on_result)
             if "torch" in PROFILES[profile]:
-                _record_check(checks, "Model inference", lambda: _model_smoke(device))
+                _record_check(checks, "Model inference", lambda: _model_smoke(device), on_result)
     report["ok"] = all(item["ok"] for item in checks)
     return report
