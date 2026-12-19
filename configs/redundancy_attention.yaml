@@ -1,0 +1,25 @@
+data:
+  root: dataset/AHU-2025/Processed Data
+  manifest: artifacts/ahu_manifest.json
+  image_size: 224
+  num_frames: 8
+  num_workers: 4
+model:
+  backbone: resnet18
+  pooling: redundancy_attention
+  pretrained: true
+  encoder_weights: null
+  attention_hidden: 128
+  redundancy_threshold: 0.9
+  redundancy_strength: 0.5
+  redundancy_learnable: true
+  redundancy_semantic: true
+train:
+  seed: 42
+  epochs: 50
+  batch_size: 8
+  learning_rate: 0.0001
+  weight_decay: 0.0001
+  amp: true
+  device: auto
+  output: runs/redundancy_attention_seed42

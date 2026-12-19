@@ -1,6 +1,6 @@
 # AHU 分类实验框架
 
-用于 AHU-2025 Processed Data 的样本级异常分类，包含平均池化、普通注意力两个基线，以及无需训练的帧相似度分析和已有检查点的重复帧实验。
+用于 AHU-2025 Processed Data 的样本级异常分类，包含平均池化、普通注意力两个基线、分类一致性引导的冗余校正注意力模块，以及无需训练的帧相似度分析和已有检查点的重复帧实验。
 
 训练、评估、数据准备和分析均通过独立命令启动。导入模块或执行 `--help` 不会训练模型。
 
@@ -59,7 +59,7 @@ python -m pip install -r requirements-server.txt
 python -u check_environment.py --smoke --device cuda:0 --json reports/environment.json
 ```
 
-`check_environment.py` 逐项打印检查开始、结果和耗时，汇总包版本、实际导入异常和所有实验模块的导入结果。它先在独立子进程中检查训练、评估和三个分析命令的初始化路径，随后检查当前进程中的依赖与模块。每个启动检查默认限时 90 秒，可通过 `--startup-timeout` 调整。`--smoke` 还检查 Pillow 图像处理、SSIM、无界面 PNG 绘图、两个 ResNet-18 基线的前向计算、NumPy 转换、指标、检查点加载，以及优化器和混合精度组件的初始化。检查使用合成输入和随机权重，执行模型前向计算。`--device cuda:0` 会实际验证 GPU 0 推理，CPU 环境可使用 `--device cpu`。
+`check_environment.py` 逐项打印检查开始、结果和耗时，汇总包版本、实际导入异常和所有实验模块的导入结果。它先在独立子进程中检查训练、评估和三个分析命令的初始化路径，随后检查当前进程中的依赖与模块。每个启动检查默认限时 90 秒，可通过 `--startup-timeout` 调整。`--smoke` 还检查 Pillow 图像处理、SSIM、无界面 PNG 绘图、三个 ResNet-18 聚合模型的前向计算、NumPy 转换、指标、检查点加载，以及优化器和混合精度组件的初始化。检查使用合成输入和随机权重，执行模型前向计算。`--device cuda:0` 会实际验证 GPU 0 推理，CPU 环境可使用 `--device cpu`。
 
 可通过 `--profile prepare`、`--profile data`、`--profile plot`、`--profile train`、`--profile evaluate` 或 `--profile predictions` 检查单个入口。默认 `all` 检查所有运行依赖。各实验入口也会在导入其功能模块前汇总缺少的直接依赖，并显示安装命令。
 
@@ -67,11 +67,11 @@ python -u check_environment.py --smoke --device cuda:0 --json reports/environmen
 
 安装包名为 `scikit-image`，对应的 Python 导入名为 `skimage`。使用当前环境的 `python -m pip`，安装位置与运行脚本的解释器一致。训练日志中可选分析库的版本缺失会记录为 `null`。
 
-本地兼容性验证使用 Windows CPU 环境。Python 3.8.20、PyTorch 2.4.1、torchvision 0.19.1 配合 `requirements-server.txt` 中的科学计算库通过全部 66 项测试，Python 3.12 环境同样通过全部 66 项测试。两个环境的命令行自检及已有真实样本统计补图也已通过。测试覆盖独立进程导入顺序、即时日志、已有统计补图和两个模型的前向计算。服务器上的 CUDA 推理由上述 `--device cuda:0` 自检命令验证。
+本地兼容性验证使用 Windows CPU 环境。Python 3.8.20、PyTorch 2.4.1、torchvision 0.19.1 配合 `requirements-server.txt` 中的科学计算库通过全部 99 项测试，Python 3.12 环境同样通过全部 99 项测试。测试覆盖独立进程导入顺序、即时日志、已有统计补图、三个模型的前向计算，以及新模块的反向梯度、重复组权重、低精度和检查点恢复。服务器上的 CUDA 推理可通过上述 `--device cuda:0` 自检命令验证。
 
 `argparse.BooleanOptionalAction` 和 `Path.is_relative_to` 从 Python 3.9 开始提供。脚本使用兼容 Python 3.8 的参数及路径处理方式，带类型注解的模块启用延迟求值。
 
-测试只运行合成数据检查和模型前向计算，不执行优化器步骤，也不下载预训练权重。`requirements-dev.txt` 包含运行依赖和 pytest。保存训练时的 `environment.json` 与软件版本，便于复现实验。
+测试覆盖合成数据检查、模型前向计算及反向梯度检查，使用随机权重和优化器步骤拦截验证实现。`requirements-dev.txt` 包含运行依赖和 pytest。保存训练时的 `environment.json` 与软件版本，便于复现实验。
 
 ## 准备数据索引
 
@@ -195,6 +195,16 @@ python train.py --resume runs/mean_seed42/last.pt
 
 数据迁移时恢复命令也可增加 `--data-root`、`--manifest`、`--device`。索引指纹必须匹配。输出目录已有实验内容时，新实验会要求使用其他目录，避免覆盖结果。
 
+## 冗余校正注意力模块
+
+`redundancy_attention` 联合帧特征相似度与共享分类头的预测一致性估计重复度，在注意力分数中加入可学习的对数重复度校正。模块沿用现有编码器与样本级标签，新增 1 个可学习参数。
+
+```bash
+python -u train.py --config configs/redundancy_attention.yaml --device cuda:0
+```
+
+方法依据、公式、参数、消融与评估入口详见[模块说明](docs/redundancy_attention.md)。
+
 ## 验证已有检查点
 
 ```bash
@@ -229,4 +239,4 @@ python analyze_redundancy.py predictions \
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-本地检查覆盖正式入口的初始化、合成数据处理和模型前向计算。数据、虚拟环境、检查点和实验报告都已加入 Git 忽略规则。
+本地检查覆盖正式入口的初始化、合成数据处理和模型前向及反向梯度检查。数据、虚拟环境、检查点和实验报告都已加入 Git 忽略规则。

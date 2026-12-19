@@ -1,11 +1,13 @@
-"""ResNet-18 encoders with masked mean or frame attention aggregation."""
+"""ResNet-18 encoders with masked mean, attention and redundancy correction."""
 
 from __future__ import annotations
 
 from pathlib import Path
+import math
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 from torchvision.models import ResNet18_Weights, resnet18
 
 
@@ -31,8 +33,98 @@ class MaskedPooling(nn.Module):
         return pooled, weights
 
 
+class RedundancyAwarePooling(MaskedPooling):
+    """Correct attention mass using visual and predicted-class agreement.
+
+    Similarities are detached task-evidence estimates. Classification gradients
+    still train the encoder, shared classifier, attention scorer and strength.
+    """
+
+    def __init__(self, feature_dim: int, hidden: int = 128, threshold: float = 0.9,
+                 strength: float = 0.5, learnable: bool = True, semantic: bool = True):
+        if type(threshold) not in (int, float) or not math.isfinite(threshold) or not 0 <= threshold < 1:
+            raise ValueError("threshold must be a finite number in [0,1).")
+        if type(strength) not in (int, float) or not math.isfinite(strength) or not 0 <= strength <= 1:
+            raise ValueError("strength must be a finite number in [0,1].")
+        if type(learnable) is not bool or type(semantic) is not bool:
+            raise ValueError("learnable and semantic must be Boolean values.")
+        if learnable and not 0 < strength < 1:
+            raise ValueError("Learnable strength must be initialized strictly between 0 and 1.")
+        super().__init__(feature_dim, mode="attention", hidden=hidden)
+        self.mode = "redundancy_attention"
+        self.threshold = float(threshold)
+        self.semantic = semantic
+        self.learnable = learnable
+        if learnable:
+            self.strength_logit = nn.Parameter(torch.tensor(math.log(strength / (1 - strength))))
+        else:
+            self.register_buffer("fixed_strength", torch.tensor(float(strength)))
+
+    @property
+    def correction_strength(self):
+        return self.strength_logit.float().sigmoid() if self.learnable else self.fixed_strength.float()
+
+    @staticmethod
+    def _cosine_similarity(values):
+        # Scaling before normalization protects very small/large finite vectors.
+        scale = values.abs().amax(dim=-1, keepdim=True)
+        normalized = F.normalize(values / scale.masked_fill(scale == 0, 1), dim=-1)
+        # Unit-vector squared distance gives cosine similarity. Direct cdist
+        # makes identical copies exactly 1 even near a strict visual threshold.
+        distance = torch.cdist(normalized, normalized, compute_mode="donot_use_mm_for_euclid_dist")
+        similarity = 1 - 0.5 * distance.square()
+        zero = scale.squeeze(-1) == 0
+        similarity = similarity.masked_fill(zero.unsqueeze(2) | zero.unsqueeze(1), 0)
+        return similarity.masked_fill(zero.unsqueeze(2) & zero.unsqueeze(1), 1).clamp(-1, 1)
+
+    def forward(self, features: torch.Tensor, mask: torch.Tensor, frame_logits: torch.Tensor | None = None):
+        if features.ndim != 3 or mask.shape != features.shape[:2] or mask.dtype != torch.bool:
+            raise ValueError("Expected features [B,T,D] and a Boolean mask [B,T].")
+        if not mask.any(dim=1).all():
+            raise ValueError("Every sample must contain at least one valid frame.")
+        clean = features.masked_fill(~mask.unsqueeze(-1), 0)
+        scorer_input = clean.to(dtype=self.scorer[0].weight.dtype)
+        scores = self.scorer(scorer_input).squeeze(-1).float()
+        # Disable outer AMP for pairwise products, probability normalization and
+        # log-density. Very similar frames need float32 resolution near threshold.
+        with torch.autocast(device_type=features.device.type, enabled=False):
+            detached = clean.detach().float()
+            similarity = self._cosine_similarity(detached)
+            visual = (1 - (1 - similarity) / (1 - self.threshold)).clamp(0, 1)
+            affinity = visual
+            if self.semantic:
+                if (frame_logits is None or frame_logits.ndim != 3
+                        or frame_logits.shape[:2] != mask.shape or frame_logits.shape[-1] < 1):
+                    raise ValueError("Semantic correction requires frame_logits [B,T,C].")
+                logits = frame_logits.detach().float().masked_fill(~mask.unsqueeze(-1), 0)
+                probabilities = torch.softmax(logits, dim=-1)
+                agreement = self._cosine_similarity(probabilities)
+                affinity = visual * agreement.clamp(0, 1)
+            valid_pairs = mask.unsqueeze(2) & mask.unsqueeze(1)
+            diagonal = torch.eye(features.shape[1], device=features.device, dtype=torch.bool)
+            affinity = affinity.masked_fill(~valid_pairs | diagonal.unsqueeze(0), 0)
+            density = 1 + affinity.sum(dim=-1)
+            corrected_scores = scores - self.correction_strength.float() * density.log()
+            weights = torch.softmax(corrected_scores.masked_fill(~mask, -torch.inf), dim=1)
+            base_weights = torch.softmax(scores.masked_fill(~mask, -torch.inf), dim=1)
+            pooled = (clean.float() * weights.unsqueeze(-1)).sum(dim=1).to(features.dtype)
+        diagnostics = {
+            "base_weights": base_weights,
+            "redundancy_density": density.masked_fill(~mask, 0),
+            "redundancy_affinity": affinity,
+            "correction_strength": self.correction_strength,
+        }
+        return pooled, weights, diagnostics
+
+
 class FrameClassifier(nn.Module):
-    def __init__(self, num_classes: int = 13, pooling: str = "mean", pretrained: bool = True, attention_hidden: int = 128, encoder_weights: str | Path | None = None, encoder: nn.Module | None = None, feature_dim: int = 512):
+    def __init__(
+        self, num_classes: int = 13, pooling: str = "mean", pretrained: bool = True,
+        attention_hidden: int = 128, encoder_weights: str | Path | None = None,
+        encoder: nn.Module | None = None, feature_dim: int = 512,
+        redundancy_threshold: float = 0.9, redundancy_strength: float = 0.5,
+        redundancy_learnable: bool = True, redundancy_semantic: bool = True,
+    ):
         super().__init__()
         if encoder is None:
             weights = ResNet18_Weights.IMAGENET1K_V1 if pretrained and encoder_weights is None else None
@@ -43,7 +135,11 @@ class FrameClassifier(nn.Module):
             encoder.fc = nn.Identity()
         self.encoder = encoder
         self.feature_dim = feature_dim
-        self.pooling = MaskedPooling(feature_dim, pooling, attention_hidden)
+        if pooling == "redundancy_attention":
+            self.pooling = RedundancyAwarePooling(feature_dim, attention_hidden, redundancy_threshold,
+                                                 redundancy_strength, redundancy_learnable, redundancy_semantic)
+        else:
+            self.pooling = MaskedPooling(feature_dim, pooling, attention_hidden)
         self.head = nn.Linear(feature_dim, num_classes)
 
     def encode(self, frames: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -61,6 +157,16 @@ class FrameClassifier(nn.Module):
         return features.reshape(batch, length, self.feature_dim)
 
     def classify_features(self, features: torch.Tensor, mask: torch.Tensor) -> dict:
+        if isinstance(self.pooling, RedundancyAwarePooling):
+            if features.ndim != 3 or mask.shape != features.shape[:2] or mask.dtype != torch.bool:
+                raise ValueError("Expected features [B,T,D] and a Boolean mask [B,T].")
+            frame_logits = None
+            if self.pooling.semantic:
+                with torch.no_grad(), torch.autocast(device_type=features.device.type, enabled=False):
+                    semantic_features = features.detach().float().masked_fill(~mask.unsqueeze(-1), 0)
+                    frame_logits = F.linear(semantic_features, self.head.weight.float(), self.head.bias.float())
+            pooled, weights, diagnostics = self.pooling(features, mask, frame_logits)
+            return {"logits": self.head(pooled), "weights": weights, "features": features, **diagnostics}
         pooled, weights = self.pooling(features, mask)
         return {"logits": self.head(pooled), "weights": weights, "features": features}
 
@@ -77,4 +183,8 @@ def build_model(config: dict, initialize_encoder: bool = True) -> FrameClassifie
         pooling=model["pooling"], pretrained=model["pretrained"] and initialize_encoder,
         attention_hidden=model["attention_hidden"],
         encoder_weights=project_path(weights) if weights else None,
+        redundancy_threshold=model.get("redundancy_threshold", 0.9),
+        redundancy_strength=model.get("redundancy_strength", 0.5),
+        redundancy_learnable=model.get("redundancy_learnable", True),
+        redundancy_semantic=model.get("redundancy_semantic", True),
     )

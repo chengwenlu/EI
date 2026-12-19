@@ -1,4 +1,4 @@
-"""Train an AHU mean-pooling or attention baseline, only when explicitly invoked."""
+"""Train an AHU classifier with mean, attention, or redundancy-aware pooling."""
 
 import argparse
 import copy
@@ -11,7 +11,7 @@ from ahu.runtime import stage
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/baseline.yaml")
-    parser.add_argument("--pooling", choices=("mean", "attention"))
+    parser.add_argument("--pooling", choices=("mean", "attention", "redundancy_attention"))
     parser.add_argument("--data-root")
     parser.add_argument("--manifest")
     parser.add_argument("--output")

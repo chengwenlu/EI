@@ -16,7 +16,14 @@ from ahu.robustness import analyze_predictions
 
 def tiny_model(config, initialize_encoder=False):
     encoder = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten())
-    return FrameClassifier(encoder=encoder, feature_dim=3, pooling=config["model"]["pooling"], pretrained=False, attention_hidden=4)
+    model = config["model"]
+    return FrameClassifier(
+        encoder=encoder, feature_dim=3, pooling=model["pooling"], pretrained=False, attention_hidden=4,
+        redundancy_threshold=model.get("redundancy_threshold", 0.9),
+        redundancy_strength=model.get("redundancy_strength", 0.5),
+        redundancy_learnable=model.get("redundancy_learnable", True),
+        redundancy_semantic=model.get("redundancy_semantic", True),
+    )
 
 
 def test_checkpoint_evaluation_and_repetition_do_not_update_parameters(tiny_manifest, tiny_data, tmp_path, monkeypatch):
@@ -35,9 +42,11 @@ def test_checkpoint_evaluation_and_repetition_do_not_update_parameters(tiny_mani
     }
     checkpoints = []
     original_bytes = []
-    for pooling in ("mean", "attention"):
+    for pooling in ("mean", "attention", "redundancy_attention"):
         config = copy.deepcopy(config)
         config["model"]["pooling"] = pooling
+        if pooling == "redundancy_attention":
+            config["model"].update(redundancy_threshold=0.7, redundancy_strength=0.65, redundancy_learnable=True, redundancy_semantic=False)
         folder = tmp_path / pooling
         folder.mkdir()
         write_json(folder / "manifest.json", tiny_manifest)
@@ -48,10 +57,11 @@ def test_checkpoint_evaluation_and_repetition_do_not_update_parameters(tiny_mani
         checkpoints.append(str(path))
         original_bytes.append(path.read_bytes())
     run_evaluation(checkpoints[0], str(tmp_path / "eval"), device_name="cpu", num_workers=0)
+    run_evaluation(checkpoints[-1], str(tmp_path / "eval_redundancy"), device_name="cpu", num_workers=0)
     output = tmp_path / "stress"
     output.mkdir()
     summary = analyze_predictions(checkpoints, output, device_name="cpu", num_workers=0, copies=(0, 1, 2))
-    assert len(summary["models"]) == 2
+    assert len(summary["models"]) == 3
     anchors_by_model = []
     for report in summary["models"]:
         assert report["uniform_repetition_max_logit_error"] < 1e-5
@@ -62,7 +72,7 @@ def test_checkpoint_evaluation_and_repetition_do_not_update_parameters(tiny_mani
         with (output / report["model"] / "per_sample.csv").open(encoding="utf-8", newline="") as handle:
             rows = list(csv.DictReader(handle))
         anchors_by_model.append([(row["sample_id"], row["extra_copies"], row["anchor_frame"]) for row in rows])
-    assert anchors_by_model[0] == anchors_by_model[1]
+    assert anchors_by_model[0] == anchors_by_model[1] == anchors_by_model[2]
     for path, original in zip(checkpoints, original_bytes):
         assert __import__("pathlib").Path(path).read_bytes() == original
 

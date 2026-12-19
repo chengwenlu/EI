@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -23,8 +24,24 @@ def load_config(path: str | Path) -> dict:
         raise ValueError("Config must contain data, model, and train sections.")
     if config["model"].get("backbone") != "resnet18":
         raise ValueError("This framework implements the resnet18 backbone.")
-    if config["model"].get("pooling") not in {"mean", "attention"}:
-        raise ValueError("pooling must be mean or attention.")
+    if config["model"].get("pooling") not in {"mean", "attention", "redundancy_attention"}:
+        raise ValueError("pooling must be mean, attention, or redundancy_attention.")
+    if config["model"]["pooling"] == "redundancy_attention":
+        for key, default, upper_inclusive in (
+            ("redundancy_threshold", 0.9, False),
+            ("redundancy_strength", 0.5, True),
+        ):
+            value = config["model"].get(key, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"model.{key} must be a finite number.")
+            if value < 0 or value > 1 or (not upper_inclusive and value == 1):
+                interval = "[0,1]" if upper_inclusive else "[0,1)"
+                raise ValueError(f"model.{key} must be in {interval}.")
+        for key in ("redundancy_learnable", "redundancy_semantic"):
+            if not isinstance(config["model"].get(key, True), bool):
+                raise ValueError(f"model.{key} must be a Boolean.")
+        if config["model"].get("redundancy_learnable", True) and config["model"].get("redundancy_strength", 0.5) in (0, 1):
+            raise ValueError("model.redundancy_strength must be strictly between 0 and 1 when redundancy_learnable is true.")
     for key in ("image_size", "num_frames"):
         if int(config["data"][key]) < 1:
             raise ValueError(f"data.{key} must be positive.")

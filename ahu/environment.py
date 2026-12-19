@@ -173,9 +173,9 @@ def _model_smoke(device_name: str):
     try:
         with torch.inference_mode():
             with stage(f"Initializing synthetic inputs on {device}"):
-                frames = torch.zeros(1, 2, 3, 32, 32, device=device)
-                mask = torch.tensor([[True, False]], device=device)
-            for pooling in ("mean", "attention"):
+                frames = torch.zeros(1, 3, 3, 32, 32, device=device)
+                mask = torch.tensor([[True, True, False]], device=device)
+            for pooling in ("mean", "attention", "redundancy_attention"):
                 with stage(f"Checking {pooling} ResNet-18 forward on {device}"):
                     model = FrameClassifier(pretrained=False, pooling=pooling).to(device).eval()
                     with autocast_context(device, device.type == "cuda"):
@@ -195,7 +195,7 @@ def _model_smoke(device_name: str):
             torch.load(buffer, map_location="cpu", weights_only=True)
     finally:
         torch.set_num_threads(original_threads)
-    return f"Both ResNet-18 baselines, metrics, checkpoint loading and optimizer initialization succeeded on {device}"
+    return f"All three ResNet-18 pooling models, metrics, checkpoint loading and optimizer initialization succeeded on {device}"
 
 
 def inspect_environment(profile: str = "all", smoke: bool = False, device: str = "auto", on_result=None, startup_timeout: float = 90.0) -> dict:

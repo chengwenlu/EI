@@ -20,7 +20,7 @@ def print_result(item):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=tuple(PROFILES), default="all")
-    parser.add_argument("--smoke", action="store_true", help="Also exercise images, SSIM, plots and untrained model inference")
+    parser.add_argument("--smoke", action="store_true", help="Also exercise images, SSIM, plots and all three untrained pooling models")
     parser.add_argument("--device", default="auto", help="Model smoke-check device, e.g. cpu or cuda:0")
     parser.add_argument("--json", help="Optional report path")
     parser.add_argument("--startup-timeout", type=float, default=90.0, help="Maximum seconds for each isolated CLI startup check")
