@@ -124,8 +124,11 @@ class FrameClassifier(nn.Module):
         encoder: nn.Module | None = None, feature_dim: int = 512,
         redundancy_threshold: float = 0.9, redundancy_strength: float = 0.5,
         redundancy_learnable: bool = True, redundancy_semantic: bool = True,
+        dropout: float = 0.0,
     ):
         super().__init__()
+        if type(dropout) not in (int, float) or not math.isfinite(dropout) or not 0 <= dropout < 1:
+            raise ValueError("dropout must be a finite number in [0,1).")
         if encoder is None:
             weights = ResNet18_Weights.IMAGENET1K_V1 if pretrained and encoder_weights is None else None
             encoder = resnet18(weights=weights)
@@ -141,6 +144,8 @@ class FrameClassifier(nn.Module):
         else:
             self.pooling = MaskedPooling(feature_dim, pooling, attention_hidden)
         self.head = nn.Linear(feature_dim, num_classes)
+        # No state-dict parameters, preserving strict loading of old checkpoints.
+        self.dropout = nn.Dropout(dropout)
 
     def encode(self, frames: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         if frames.ndim != 5 or mask.shape != frames.shape[:2] or mask.dtype != torch.bool:
@@ -166,9 +171,9 @@ class FrameClassifier(nn.Module):
                     semantic_features = features.detach().float().masked_fill(~mask.unsqueeze(-1), 0)
                     frame_logits = F.linear(semantic_features, self.head.weight.float(), self.head.bias.float())
             pooled, weights, diagnostics = self.pooling(features, mask, frame_logits)
-            return {"logits": self.head(pooled), "weights": weights, "features": features, **diagnostics}
+            return {"logits": self.head(self.dropout(pooled)), "weights": weights, "features": features, **diagnostics}
         pooled, weights = self.pooling(features, mask)
-        return {"logits": self.head(pooled), "weights": weights, "features": features}
+        return {"logits": self.head(self.dropout(pooled)), "weights": weights, "features": features}
 
     def forward(self, frames: torch.Tensor, mask: torch.Tensor) -> dict:
         return self.classify_features(self.encode(frames, mask), mask)
@@ -187,4 +192,5 @@ def build_model(config: dict, initialize_encoder: bool = True) -> FrameClassifie
         redundancy_strength=model.get("redundancy_strength", 0.5),
         redundancy_learnable=model.get("redundancy_learnable", True),
         redundancy_semantic=model.get("redundancy_semantic", True),
+        dropout=model.get("dropout", 0.0),
     )

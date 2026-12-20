@@ -197,6 +197,8 @@ python train.py --resume runs/mean_seed42/last.pt
 
 ## 冗余校正注意力模块
 
+普通注意力的冻结编码器与分阶段微调配置已加入，运行方式、学习率及选模规则见[训练配置对照](docs/training_recipes.md)。
+
 `redundancy_attention` 联合帧特征相似度与共享分类头的预测一致性估计重复度，在注意力分数中加入可学习的对数重复度校正。模块沿用现有编码器与样本级标签，新增 1 个可学习参数。
 
 ```bash

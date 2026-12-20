@@ -57,7 +57,8 @@ def main():
     for section, values in overrides.items():
         config[section].update({key: value for key, value in values.items() if value is not None})
     if (args.pooling is not None or args.seed is not None) and not args.output and not args.resume:
-        config["train"]["output"] = f"runs/{config['model']['pooling']}_seed{config['train']['seed']}"
+        recipe = {"frozen": "_frozen", "layer4_after_warmup": "_finetune"}.get(config["train"].get("encoder_policy"), "")
+        config["train"]["output"] = f"runs/{config['model']['pooling']}{recipe}_seed{config['train']['seed']}"
     if config["train"]["batch_size"] < 1 or config["train"]["epochs"] < 1 or config["data"]["num_workers"] < 0 or config["data"]["num_frames"] < 1:
         parser.error("Batch size, epochs and num_frames must be positive; num_workers must be nonnegative.")
     run_training(config, args.resume)

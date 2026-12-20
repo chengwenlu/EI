@@ -1,0 +1,34 @@
+data:
+  root: dataset/AHU-2025/Processed Data
+  manifest: artifacts/ahu_manifest.json
+  image_size: 224
+  num_frames: 8
+  num_workers: 2
+  augmentation:
+    enabled: true
+    rotation_degrees: 5.0
+    brightness: 0.1
+    contrast: 0.1
+model:
+  backbone: resnet18
+  pooling: attention
+  pretrained: true
+  encoder_weights: null
+  attention_hidden: 128
+  dropout: 0.2
+train:
+  seed: 42
+  epochs: 30
+  batch_size: 8
+  encoder_policy: layer4_after_warmup
+  warmup_epochs: 3
+  freeze_batch_norm: true
+  warmup_learning_rate: 0.0003
+  learning_rate: 0.0001
+  encoder_learning_rate: 0.00001
+  weight_decay: 0.001
+  selection_metric: top1
+  early_stopping_patience: 8
+  amp: true
+  device: auto
+  output: runs/attention_finetune_seed42

@@ -47,7 +47,51 @@ def load_config(path: str | Path) -> dict:
             raise ValueError(f"data.{key} must be positive.")
     if int(config["train"]["epochs"]) < 1 or int(config["train"]["batch_size"]) < 1:
         raise ValueError("epochs and batch_size must be positive.")
+    validate_training_config(config)
     return config
+
+
+def validate_training_config(config: dict) -> None:
+    """Validate optional training controls without changing legacy defaults."""
+    data, model, train = (config[key] for key in ("data", "model", "train"))
+    policy = train.get("encoder_policy", "full")
+    if policy not in {"full", "frozen", "layer4_after_warmup"}:
+        raise ValueError("train.encoder_policy must be full, frozen, or layer4_after_warmup.")
+    if train.get("selection_metric", "top3") not in {"top1", "top3"}:
+        raise ValueError("train.selection_metric must be top1 or top3.")
+    for key, default in (("warmup_epochs", 0), ("early_stopping_patience", 0)):
+        value = train.get(key, default)
+        if type(value) is not int or value < 0:
+            raise ValueError(f"train.{key} must be a nonnegative integer.")
+    warmup = train.get("warmup_epochs", 0)
+    if warmup and policy != "layer4_after_warmup":
+        raise ValueError("warmup_epochs requires encoder_policy=layer4_after_warmup.")
+    if warmup >= train["epochs"]:
+        raise ValueError("warmup_epochs must be less than epochs.")
+    for key in ("learning_rate", "warmup_learning_rate", "encoder_learning_rate"):
+        value = train.get(key, train["learning_rate"])
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"train.{key} must be a positive finite number.")
+    value = train["weight_decay"]
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError("train.weight_decay must be a nonnegative finite number.")
+    if type(train.get("freeze_batch_norm", False)) is not bool:
+        raise ValueError("train.freeze_batch_norm must be Boolean.")
+    dropout = model.get("dropout", 0.0)
+    if type(dropout) not in (int, float) or not math.isfinite(dropout) or not 0 <= dropout < 1:
+        raise ValueError("model.dropout must be a finite number in [0,1).")
+    validate_augmentation(data.get("augmentation"))
+
+
+def validate_augmentation(settings: dict | None) -> None:
+    if settings is None:
+        return
+    if not isinstance(settings, dict) or type(settings.get("enabled", False)) is not bool:
+        raise ValueError("data.augmentation must be a mapping with a Boolean enabled value.")
+    for key, default, upper in (("rotation_degrees", 5.0, 180), ("brightness", 0.1, 1), ("contrast", 0.1, 1)):
+        value = settings.get(key, default)
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= upper:
+            raise ValueError(f"data.augmentation.{key} must be finite and in [0,{upper}].")
 
 
 def write_json(path: str | Path, value) -> None:
