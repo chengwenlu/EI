@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 import copy
 import csv
+import json
 import math
 from pathlib import Path
 import platform
@@ -50,9 +51,9 @@ def seed_everything(seed: int):
     torch.backends.cudnn.deterministic = True
 
 
-def make_loader(config: dict, manifest: dict, split: str, device: torch.device, training: bool = False, generator=None):
+def make_loader(config: dict, manifest: dict, split: str, device: torch.device, training: bool = False, generator=None, frame_indices=None):
     data = config["data"]
-    dataset = AHUDataset(manifest, project_path(data["root"]), split, data["num_frames"], data["image_size"], config["train"]["seed"], training=training, augmentation=data.get("augmentation"))
+    dataset = AHUDataset(manifest, project_path(data["root"]), split, data["num_frames"], data["image_size"], config["train"]["seed"], training=training, augmentation=data.get("augmentation"), frame_indices=frame_indices)
     loader = DataLoader(dataset, batch_size=config["train"]["batch_size"], shuffle=training, generator=generator,
                         num_workers=data["num_workers"], pin_memory=device.type == "cuda", drop_last=False,
                         collate_fn=collate_samples, worker_init_fn=seed_worker, persistent_workers=False)
@@ -179,6 +180,34 @@ def validation_score(metrics: dict, metric: str) -> tuple:
     return metrics[metric], metrics["macro_f1"], -metrics["loss"]
 
 
+def _write_training_summary(output, checkpoint, status):
+    recipe = checkpoint["config"]["train"]
+    metric = recipe.get("selection_metric", "top3")
+    write_json(output / "training_summary.json", {
+        "epoch": checkpoint["epoch"] + 1, "selection_metric": metric,
+        "best_scores": checkpoint.get("best_scores", {metric: checkpoint["best_score"]}),
+        "best_epochs": checkpoint.get("best_epochs", {}),
+        "early_stopping_bad_epochs": checkpoint.get("early_stopping_bad_epochs", 0),
+        "early_stopping_patience": recipe.get("early_stopping_patience", 0), "status": status,
+    }, atomic=True)
+
+
+def _restore_history(path, completed_epochs, fields):
+    if not path.is_file():
+        return
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    committed = {int(row["epoch"]): row for row in rows if (row.get("epoch") or "").isdigit()
+                 and int(row["epoch"]) <= completed_epochs}
+    if len(committed) != len(rows):
+        temporary = path.with_suffix(".resume.tmp")
+        with temporary.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(committed[epoch] for epoch in sorted(committed))
+        temporary.replace(path)
+
+
 def run_training(config: dict, resume: str | None = None):
     config = copy.deepcopy(config)
     validate_training_config(config)
@@ -209,7 +238,7 @@ def run_training(config: dict, resume: str | None = None):
         weights = "checkpoint configuration"
     elif not weights:
         weights = "ImageNet weights, downloaded if uncached" if config["model"]["pretrained"] else "random weights"
-    with stage(f"Initializing {config['model']['pooling']} model with {weights}"):
+    with stage(f"Initializing {config['model'].get('backbone', 'resnet18')} / {config['model']['pooling']} with {weights}"):
         model = build_model(config, initialize_encoder=not bool(checkpoint))
     with stage(f"Initializing model on device {device}"):
         model = model.to(device)
@@ -253,17 +282,30 @@ def run_training(config: dict, resume: str | None = None):
             write_json(output / "environment.json", {
                 "python": sys.version, "platform": platform.platform(), "device": str(device), "cuda": torch.version.cuda,
                 "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else platform.processor(),
-                "packages": {name: package_version(name) for name in ("torch", "torchvision", "numpy", "Pillow", "PyYAML", "scikit-learn", "scikit-image", "matplotlib", "tqdm")},
+                "packages": {name: package_version(name) for name in ("torch", "torchvision", "timm", "numpy", "Pillow", "PyYAML", "scikit-learn", "scikit-image", "matplotlib", "tqdm")},
             })
-    if start_epoch >= config["train"]["epochs"]:
-        raise ValueError("Checkpoint has already completed the configured epochs.")
     if patience and bad_epochs >= patience:
         raise ValueError("Checkpoint has already reached its configured early-stopping limit.")
+    if start_epoch >= config["train"]["epochs"]:
+        summary_file = output / "training_summary.json"
+        try:
+            summary = json.loads(summary_file.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            summary = {}
+        if summary.get("status") == "completed":
+            raise ValueError("Checkpoint has already completed the configured epochs.")
+        if not all((output / name).is_file() for name in ("best.pt", "metrics.json", "predictions.csv")):
+            raise ValueError("The final checkpoint is missing its saved best model or validation results.")
+        _write_training_summary(output, checkpoint, "completed")
+        print(f"Recovered the completion record for epoch {start_epoch}.", flush=True)
+        return
     history_path = output / "history.csv"
     fields = ["epoch", "train_loss", "val_loss", "top1", "top3", "top5", "macro_f1", "learning_rate", "seconds"]
     phased = config["train"].get("encoder_policy", "full") != "full"
     if phased:
         fields.extend(["phase", "encoder_learning_rate"])
+    if checkpoint:
+        _restore_history(history_path, start_epoch, fields)
     print(f"[START] Training on {device}, epochs {start_epoch + 1}-{config['train']['epochs']}, batch size {config['train']['batch_size']}", flush=True)
     for epoch in range(start_epoch, config["train"]["epochs"]):
         started = time.monotonic()
@@ -325,18 +367,15 @@ def run_training(config: dict, resume: str | None = None):
             "rng": {"python": random.getstate(), "numpy": np.random.get_state(), "torch": torch.get_rng_state(), "loader": generator.get_state(), "cuda": torch.cuda.get_rng_state_all() if device.type == "cuda" else None},
         }
         with stage(f"Saving checkpoints for epoch {epoch + 1}"):
-            atomic_checkpoint(output / "last.pt", state)
             if improved:
                 atomic_checkpoint(output / "best.pt", state)
             for key in improved_metrics:
                 atomic_checkpoint(output / f"best_{key}.pt", state)
+            # A resumable epoch is committed only after its best-model outputs.
+            atomic_checkpoint(output / "last.pt", state)
         stopped = bool(patience and bad_epochs >= patience)
-        write_json(output / "training_summary.json", {
-            "epoch": epoch + 1, "selection_metric": selection_metric,
-            "best_scores": best_scores, "best_epochs": best_epochs,
-            "early_stopping_bad_epochs": bad_epochs, "early_stopping_patience": patience,
-            "status": "early_stopped" if stopped else ("completed" if epoch + 1 == config["train"]["epochs"] else "running"),
-        })
+        status = "early_stopped" if stopped else ("completed" if epoch + 1 == config["train"]["epochs"] else "running")
+        _write_training_summary(output, state, status)
         print(f"Epoch {epoch + 1} loss={row['train_loss']:.4f}, val loss={metrics['loss']:.4f}, Top-1={metrics['top1']:.4f}, Top-3={metrics['top3']:.4f}, Macro-F1={metrics['macro_f1']:.4f}, patience={bad_epochs}/{patience}, elapsed={row['seconds']:.2f}s", flush=True)
         if stopped:
             print(f"Early stopping after {patience} epochs without higher {selection_metric} accuracy.", flush=True)

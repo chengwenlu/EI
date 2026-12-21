@@ -1,6 +1,6 @@
 # AHU 分类实验框架
 
-用于 AHU-2025 Processed Data 的样本级异常分类，包含平均池化、普通注意力两个基线、分类一致性引导的冗余校正注意力模块，以及无需训练的帧相似度分析和已有检查点的重复帧实验。
+用于 AHU-2025 Processed Data 的样本级异常分类。支持八种帧主干、平均池化、普通注意力、冗余校正注意力和帧组注意力，以及帧相似度分析、人工重复帧和自然相似帧对照。
 
 训练、评估、数据准备和分析均通过独立命令启动。导入模块或执行 `--help` 不会训练模型。
 
@@ -8,11 +8,11 @@
 
 - 采用[官方 RViT 数据加载代码](https://github.com/Bean-Young/AHU-Database/blob/main/RViT-main/dataset/data_loader.py)的 13 类单标签规则。`1016_Inflammation,Injury` 的分类目标为 `Inflammation`，完整标签同时保存在索引中。
 - 类别顺序固定为 `Tumor, Cyst, Inflammation, Stone, Nodule, Injury, Calcification, Occupancy, Hernia, Vascular, Polyp, Ectopic, Anomalies`，从 0 开始编号。
-- 沿用官方实现的 80%/20% 样本级随机划分比例，默认 seed 为 42，无类别分层。索引采用数字顺序，保存后两个模型共用，同一样本的帧始终属于同一集合。
-- 主要指标为 Top-3，同时记录 Top-1、Top-5、Macro-F1、各类 precision/recall/F1/support 和混淆矩阵。Macro-F1 固定包含全部 13 类，缺失类别计 0 并另外列出，便于两个模型保持相同评价口径。
-- 最佳模型按验证 Top-3 选择，同分时依次比较 Macro-F1、验证损失。验证集同时用于选模型，本文框架产生的是验证集结果。
+- 原基线沿用官方代码的 80%/20% 样本级随机划分，默认 seed 42。八主干对照使用相同划分比例，将共享精确重复帧的样本归到同一侧。
+- 指标包括 Top-1、Top-3、Top-5、Macro-F1、各类 precision/recall/F1/support 和混淆矩阵。Macro-F1 固定包含全部 13 类，缺失类别计 0 并另外列出。
+- 原基线以验证 Top-3 选模，八主干对照以验证 Top-1 选模。同分时依次比较 Macro-F1、验证损失。此处的分类指标均为验证集结果。
 
-[AHU 原论文](https://doi.org/10.1038/s41597-025-04464-4)的技术验证使用 RViT。本框架采用 ResNet-18、8 帧采样和不同聚合方式，适合在共同配置下比较两个基线。公开代码没有给出原实验的固定样本清单，因此相同划分比例和 seed 无法保证与论文中的样本划分完全一致。
+[AHU 原论文](https://doi.org/10.1038/s41597-025-04464-4)的技术验证使用 RViT。本框架采用逐帧编码、8 帧采样和不同聚合方式，主结果在同一划分和配置下配对比较。
 
 ## 目录
 
@@ -59,7 +59,7 @@ python -m pip install -r requirements-server.txt
 python -u check_environment.py --smoke --device cuda:0 --json reports/environment.json
 ```
 
-`check_environment.py` 逐项打印检查开始、结果和耗时，汇总包版本、实际导入异常和所有实验模块的导入结果。它先在独立子进程中检查训练、评估和三个分析命令的初始化路径，随后检查当前进程中的依赖与模块。每个启动检查默认限时 90 秒，可通过 `--startup-timeout` 调整。`--smoke` 还检查 Pillow 图像处理、SSIM、无界面 PNG 绘图、三个 ResNet-18 聚合模型的前向计算、NumPy 转换、指标、检查点加载，以及优化器和混合精度组件的初始化。检查使用合成输入和随机权重，执行模型前向计算。`--device cuda:0` 会实际验证 GPU 0 推理，CPU 环境可使用 `--device cpu`。
+`check_environment.py` 逐项打印检查开始、结果和耗时，汇总包版本、实际导入异常和所有实验模块的导入结果。它先在独立子进程中检查训练、评估和分析命令的初始化路径，随后检查当前进程中的依赖与模块。每个启动检查默认限时 90 秒，可通过 `--startup-timeout` 调整。`--smoke` 还检查 Pillow 图像处理、SSIM、无界面 PNG 绘图、四种 ResNet-18 聚合方式的前向计算、NumPy 转换、指标、检查点加载，以及优化器和混合精度组件的初始化。检查使用合成输入和随机权重。`--device cuda:0` 会验证 GPU 0 推理，CPU 环境可使用 `--device cpu`。
 
 可通过 `--profile prepare`、`--profile data`、`--profile plot`、`--profile train`、`--profile evaluate` 或 `--profile predictions` 检查单个入口。默认 `all` 检查所有运行依赖。各实验入口也会在导入其功能模块前汇总缺少的直接依赖，并显示安装命令。
 
@@ -67,7 +67,7 @@ python -u check_environment.py --smoke --device cuda:0 --json reports/environmen
 
 安装包名为 `scikit-image`，对应的 Python 导入名为 `skimage`。使用当前环境的 `python -m pip`，安装位置与运行脚本的解释器一致。训练日志中可选分析库的版本缺失会记录为 `null`。
 
-本地兼容性验证使用 Windows CPU 环境。Python 3.8.20、PyTorch 2.4.1、torchvision 0.19.1 配合 `requirements-server.txt` 中的科学计算库通过全部 99 项测试，Python 3.12 环境同样通过全部 99 项测试。测试覆盖独立进程导入顺序、即时日志、已有统计补图、三个模型的前向计算，以及新模块的反向梯度、重复组权重、低精度和检查点恢复。服务器上的 CUDA 推理可通过上述 `--device cuda:0` 自检命令验证。
+测试可在 Python 3.8.20、PyTorch 2.4.1、torchvision 0.19.1 配套环境或 Python 3.12 环境运行。覆盖独立进程导入顺序、已有统计补图、主干的前向和反向、检查点读取，以及分组划分和串行任务恢复。服务器上的 CUDA 推理可通过上述 `--device cuda:0` 自检命令验证。
 
 `argparse.BooleanOptionalAction` 和 `Path.is_relative_to` 从 Python 3.9 开始提供。脚本使用兼容 Python 3.8 的参数及路径处理方式，带类型注解的模块启用延迟求值。
 
@@ -206,6 +206,31 @@ python -u train.py --config configs/redundancy_attention.yaml --device cuda:0
 ```
 
 方法依据、公式、参数、消融与评估入口详见[模块说明](docs/redundancy_attention.md)。
+
+## 八主干串行实验
+
+这一轮只使用 AHU 数据。八个主干共用分组索引、最多 8 帧、224×224 输入、batch size 8 和 seed 42。各组从 ImageNet-1K 权重全量微调 50 轮，按验证 Top-1 选择 `best.pt`，再用 FP32 评估。MobileNetV4-Conv-Medium 和 MambaOut-Tiny 使用 `timm==1.0.11`。
+
+在服务器项目根目录用原始索引和同一索引生成的全量 `reports/redundancy` 报告准备分组索引。
+
+```bash
+python prepare_data.py --grouped-from artifacts/ahu_manifest.json \
+  --duplicate-report reports/redundancy \
+  --output artifacts/ahu_grouped_seed42.json
+```
+
+查看队列，再在所选 GPU 上启动。默认队列先跑 ResNet-18 和 EfficientNet-B0 的普通注意力、旧模块和帧组注意力，其余六个主干各跑普通注意力和旧模块，共 18 项。可用 `--stage pilot` 单独跑前六项。
+
+```bash
+python -u run_ahu_experiments.py --dry-run
+python -u run_ahu_experiments.py --device cuda:0 --output runs/ahu_multibackbone_seed42
+```
+
+中断后用相同输出目录加 `--resume`。脚本会跳过完成的项，并从已保存的 `last.pt` 继续未完成的训练。首轮完成后，可用 `--resume --stage extend-v2` 在其余六个主干上追加新版对照。服务器无法在线取得预训练权重时，可用 `--weights-dir` 指向本地权重目录，每个文件使用 `<backbone>.pt`，内容为对应模型移除 ImageNet 分类层之前的完整 `state_dict`。
+
+新版 `group_attention` 按原始注意力顺序对帧分组。候选帧须与组内每一帧都满足外观相似、类别概率相似和首选类别一致，再以组内最高分帧参与组间注意力。分组过程排除填充帧。每个先导主干的自然对照对同一视频使用两组各 8 帧的真实输入，两个采样组使用相同时间分段。
+
+输出目录中的 `status.json`、各 `attempt-*.log` 和 `results.csv` 分别记录队列状态、子进程日志和分类及人工重复帧结果。`summary.json` 指向成对正确转错误率和自然相似帧评估报告。`natural_frame_pairs.json` 保存供不同模型重用的帧索引和 SSIM。
 
 ## 验证已有检查点
 

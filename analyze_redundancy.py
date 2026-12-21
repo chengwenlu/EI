@@ -33,7 +33,16 @@ def main():
     predictions.add_argument("--num-workers", type=int)
     predictions.add_argument("--batch-size", type=int)
     predictions.add_argument("--copies", type=int, nargs="+", default=[0, 1, 2, 4, 8])
-    for command in (data, plot, predictions):
+    natural = commands.add_parser("natural", help="Compare fixed eight-frame high- and low-similarity inputs")
+    natural.add_argument("--checkpoint", action="append", required=True)
+    natural.add_argument("--output", default="reports/natural_similarity")
+    natural.add_argument("--pairs", help="Shared frame selections JSON, created if absent")
+    natural.add_argument("--data-root")
+    natural.add_argument("--manifest")
+    natural.add_argument("--device", default="auto")
+    natural.add_argument("--num-workers", type=int)
+    natural.add_argument("--batch-size", type=int)
+    for command in (data, plot, predictions, natural):
         command.add_argument("--check-startup", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
@@ -44,9 +53,12 @@ def main():
         with stage("Importing analysis modules (installed PyTorch first)"):
             from ahu.metadata import load_manifest
             from ahu.redundancy import analyze_data, restore_distribution_plot
-    else:
+    elif args.mode == "predictions":
         with stage("Importing prediction modules (PyTorch first)"):
             from ahu.robustness import analyze_predictions
+    else:
+        with stage("Importing natural frame evaluation modules (PyTorch first)"):
+            from ahu.natural import analyze_natural_pairs
     if args.check_startup:
         return
     if args.mode == "plot":
@@ -65,9 +77,16 @@ def main():
             parser.error("num_frames >= 1, max_frames >= 2, and positive limit_samples are required.")
         analyze_data(manifest, root, new_output_dir(args.output), args.split, count, args.max_frames, tuple(args.thresholds), args.limit_samples)
     else:
-        if args.num_workers is not None and args.num_workers < 0 or args.batch_size is not None and args.batch_size < 1 or any(k < 0 for k in args.copies):
-            parser.error("num_workers and copies must be nonnegative; batch_size must be positive.")
-        analyze_predictions(args.checkpoint, new_output_dir(args.output), args.data_root, args.manifest, args.split, args.device, args.num_workers, tuple(args.copies), args.batch_size)
+        if (args.num_workers is not None and args.num_workers < 0) or (args.batch_size is not None and args.batch_size < 1):
+            parser.error("num_workers must be nonnegative and batch_size must be positive.")
+        if args.mode == "predictions":
+            if any(k < 0 for k in args.copies):
+                parser.error("copies must be nonnegative.")
+            analyze_predictions(args.checkpoint, new_output_dir(args.output), args.data_root, args.manifest, args.split, args.device, args.num_workers, tuple(args.copies), args.batch_size)
+        else:
+            output = new_output_dir(args.output)
+            pairs_path = project_path(args.pairs) if args.pairs else output / "frame_pairs.json"
+            analyze_natural_pairs(args.checkpoint, output, pairs_path, args.data_root, args.manifest, args.device, args.num_workers, args.batch_size)
 
 
 if __name__ == "__main__":

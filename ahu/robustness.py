@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import csv
+from itertools import combinations
 from pathlib import Path
 
 import torch
@@ -14,7 +15,7 @@ from .common import plotting_pyplot, project_path, stable_seed, write_json
 from .constants import CLASSES
 from .engine import load_checkpoint, make_loader, model_from_checkpoint, resolve_device, validate_checkpoint_manifest
 from .metadata import load_manifest
-from .metrics import classification_metrics, probabilities, save_evaluation
+from .metrics import classification_metrics, correct_to_wrong, probabilities, save_evaluation
 from .runtime import stage
 
 
@@ -39,6 +40,25 @@ def append_repeated_features(features: torch.Tensor, mask: torch.Tensor, anchors
     return torch.cat((features, copies), dim=1), torch.cat((mask, valid), dim=1)
 
 
+def paired_repetition_transitions(per_model: dict, copies: list[int]) -> list[dict]:
+    comparisons = []
+    for (reference, left), (candidate, right) in combinations(per_model.items(), 2):
+        conditions = []
+        for k in copies:
+            left_rows, right_rows = left[k], right[k]
+            if ([tuple(row[key] for key in ("sample_id", "target", "anchor_frame")) for row in left_rows]
+                    != [tuple(row[key] for key in ("sample_id", "target", "anchor_frame")) for row in right_rows]):
+                raise ValueError("Compared repetition experiments must use the same samples, labels and anchors.")
+            common_correct = [lrow["baseline_prediction"] == lrow["target"] == rrow["baseline_prediction"]
+                              for lrow, rrow in zip(left_rows, right_rows)]
+            reference_result = correct_to_wrong(common_correct, [row["target"] == row["prediction"] for row in left_rows])
+            candidate_result = correct_to_wrong(common_correct, [row["target"] == row["prediction"] for row in right_rows])
+            conditions.append({"extra_copies": k, "common_originally_correct": reference_result["originally_correct"],
+                               "reference": reference_result, "candidate": candidate_result})
+        comparisons.append({"reference": reference, "candidate": candidate, "conditions": conditions})
+    return comparisons
+
+
 @torch.inference_mode()
 def analyze_predictions(checkpoint_paths: list[str], output: Path, data_root: str | None = None, manifest_path: str | None = None, split: str = "val", device_name: str = "auto", num_workers: int | None = None, copies: tuple[int, ...] = (0, 1, 2, 4, 8), batch_size: int | None = None):
     copies = sorted({0, *copies})
@@ -52,6 +72,7 @@ def analyze_predictions(checkpoint_paths: list[str], output: Path, data_root: st
         manifest = load_manifest(manifest_file)
     first_config = first["config"]
     reports = []
+    per_model = {}
     for number, checkpoint_path in enumerate(checkpoint_paths):
         checkpoint = first if number == 0 else load_checkpoint(checkpoint_path)
         validate_checkpoint_manifest(checkpoint, manifest)
@@ -115,12 +136,17 @@ def analyze_predictions(checkpoint_paths: list[str], output: Path, data_root: st
         with stage(f"Saving baseline predictions to {baseline_folder}"):
             save_evaluation(baseline_folder, base_metrics, sample_ids, targets, base_logits)
         conditions = []
+        rows_by_copies = {}
         for k in copies:
             logits = np.concatenate(logits_by_copies[k])
             metrics = classification_metrics(targets, logits)
             selected = [row for row in rows if row["extra_copies"] == k]
+            rows_by_copies[k] = selected
+            transitions = correct_to_wrong([row["target"] == row["baseline_prediction"] for row in selected],
+                                           [row["target"] == row["prediction"] for row in selected])
             conditions.append({"extra_copies": k, **{key: metrics[key] for key in ("top1", "top3", "top5", "macro_f1")},
                                **{f"delta_{key}": metrics[key] - base_metrics[key] for key in ("top1", "top3", "top5", "macro_f1")},
+                               **transitions,
                                "prediction_flip_rate": float(np.mean([r["prediction_flipped"] for r in selected])),
                                "mean_probability_l1_change": float(np.mean([r["probability_l1_change"] for r in selected])),
                                "mean_anchor_group_weight": float(np.mean([r["repeated_anchor_group_weight"] for r in selected]))})
@@ -128,13 +154,17 @@ def analyze_predictions(checkpoint_paths: list[str], output: Path, data_root: st
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
-        report = {"model": label, "checkpoint": str(project_path(checkpoint_path)), "split": split, "num_samples": len(targets), "uniform_repetition_max_logit_error": max_control_error, "conditions": conditions}
+        report = {"model": label, "backbone": config["model"].get("backbone", "resnet18"), "pooling": config["model"]["pooling"],
+                  "checkpoint": str(project_path(checkpoint_path)), "split": split, "num_samples": len(targets),
+                  "uniform_repetition_max_logit_error": max_control_error, "conditions": conditions}
         with stage(f"Saving repetition statistics to {folder}"):
             write_json(folder / "summary.json", report)
         reports.append(report)
+        per_model[label] = rows_by_copies
         del model
     summary = {"manifest_fingerprint": manifest["fingerprint"], "anchor_seed": 42, "extra_copies": copies, "models": reports,
-               "interpretation": "Frames are preserved and copies of a deterministic existing frame are appended. Cached eval-mode frame embeddings are repeated, which is equivalent for these independent ResNet frame encoders. Prediction sensitivity alone does not prove naturally occurring similar frames are harmful. Metrics are validation results when split=val."}
+               "paired_correct_to_wrong": paired_repetition_transitions(per_model, copies),
+               "interpretation": "Frames are preserved and copies of a deterministic existing frame are appended. Cached eval-mode embeddings are repeated for these independent frame encoders. Metrics are validation results when split=val."}
     with stage(f"Saving repetition summary to {output}"):
         write_json(output / "summary.json", summary)
     with stage(f"Rendering prediction changes {output / 'prediction_changes.png'}"):

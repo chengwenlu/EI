@@ -214,6 +214,11 @@ def test_interrupted_resume_preserves_phases_rates_rng_and_parameters(tiny_manif
     monkeypatch.setattr(engine, "infer", interrupt)
     with pytest.raises(RuntimeError, match="Simulated interruption"):
         engine.run_training(config)
+    history_path = tmp_path / "resumed" / "history.csv"
+    with history_path.open(newline="") as handle:
+        abandoned = list(csv.DictReader(handle))[-1]
+    with history_path.open("a", newline="") as handle:
+        csv.DictWriter(handle, fieldnames=list(abandoned)).writerow({**abandoned, "epoch": 3})
     monkeypatch.setattr(engine, "infer", fake_inference(values[2:]))
     engine.run_training(config, str(tmp_path / "resumed" / "last.pt"))
     resumed = engine.load_checkpoint(tmp_path / "resumed" / "last.pt")
@@ -227,6 +232,24 @@ def test_interrupted_resume_preserves_phases_rates_rng_and_parameters(tiny_manif
         history = list(csv.DictReader(handle))
     assert [row["phase"] for row in history] == ["head_warmup"] * 3 + ["layer4_finetune"] * 3
     assert history[3]["encoder_learning_rate"] == "1e-05"
+
+
+def test_final_checkpoint_recovers_summary_without_new_epochs(tiny_manifest, tiny_data, tmp_path, monkeypatch):
+    import ahu.engine as engine
+
+    config = setup_mock_training(monkeypatch, tiny_manifest, tiny_data, tmp_path)
+    config["train"].update(encoder_policy="full", warmup_epochs=0, epochs=1)
+    config["train"]["early_stopping_patience"] = 0
+    monkeypatch.setattr(engine, "infer", fake_inference([(0.4, 0.7, 0.2, 2.0)]))
+    engine.run_training(config)
+    output = tmp_path / "run"
+    (output / "predictions.csv").touch()  # The tiny fixture mocks validation artifact rendering.
+    (output / "training_summary.json").unlink()
+    engine.run_training(config, str(output / "last.pt"))
+    summary = json.loads((output / "training_summary.json").read_text())
+    assert summary["status"] == "completed" and summary["epoch"] == 1
+    with pytest.raises(ValueError, match="already completed"):
+        engine.run_training(config, str(output / "last.pt"))
 
 
 def test_old_checkpoint_resumes_with_single_optimizer_group_and_top3_selection(tiny_manifest, tiny_data, tmp_path, monkeypatch):

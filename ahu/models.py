@@ -1,4 +1,4 @@
-"""ResNet-18 encoders with masked mean, attention and redundancy correction."""
+"""Frame encoders with masked attention and redundancy-aware aggregation."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torchvision.models import ResNet18_Weights, resnet18
+
+from .backbones import make_frame_encoder
 
 
 class MaskedPooling(nn.Module):
@@ -18,6 +19,19 @@ class MaskedPooling(nn.Module):
             raise ValueError("Pooling mode must be mean or attention.")
         self.mode = mode
         self.scorer = nn.Sequential(nn.Linear(feature_dim, hidden), nn.Tanh(), nn.Linear(hidden, 1)) if mode == "attention" else None
+
+    @staticmethod
+    def _cosine_similarity(values):
+        # Scaling before normalization protects very small/large finite vectors.
+        scale = values.abs().amax(dim=-1, keepdim=True)
+        normalized = F.normalize(values / scale.masked_fill(scale == 0, 1), dim=-1)
+        # Unit-vector squared distance gives cosine similarity. Direct cdist
+        # makes identical copies exactly 1 even near a strict visual threshold.
+        distance = torch.cdist(normalized, normalized, compute_mode="donot_use_mm_for_euclid_dist")
+        similarity = 1 - 0.5 * distance.square()
+        zero = scale.squeeze(-1) == 0
+        similarity = similarity.masked_fill(zero.unsqueeze(2) | zero.unsqueeze(1), 0)
+        return similarity.masked_fill(zero.unsqueeze(2) & zero.unsqueeze(1), 1).clamp(-1, 1)
 
     def forward(self, features: torch.Tensor, mask: torch.Tensor):
         if features.ndim != 3 or mask.shape != features.shape[:2] or mask.dtype != torch.bool:
@@ -64,19 +78,6 @@ class RedundancyAwarePooling(MaskedPooling):
     def correction_strength(self):
         return self.strength_logit.float().sigmoid() if self.learnable else self.fixed_strength.float()
 
-    @staticmethod
-    def _cosine_similarity(values):
-        # Scaling before normalization protects very small/large finite vectors.
-        scale = values.abs().amax(dim=-1, keepdim=True)
-        normalized = F.normalize(values / scale.masked_fill(scale == 0, 1), dim=-1)
-        # Unit-vector squared distance gives cosine similarity. Direct cdist
-        # makes identical copies exactly 1 even near a strict visual threshold.
-        distance = torch.cdist(normalized, normalized, compute_mode="donot_use_mm_for_euclid_dist")
-        similarity = 1 - 0.5 * distance.square()
-        zero = scale.squeeze(-1) == 0
-        similarity = similarity.masked_fill(zero.unsqueeze(2) | zero.unsqueeze(1), 0)
-        return similarity.masked_fill(zero.unsqueeze(2) & zero.unsqueeze(1), 1).clamp(-1, 1)
-
     def forward(self, features: torch.Tensor, mask: torch.Tensor, frame_logits: torch.Tensor | None = None):
         if features.ndim != 3 or mask.shape != features.shape[:2] or mask.dtype != torch.bool:
             raise ValueError("Expected features [B,T,D] and a Boolean mask [B,T].")
@@ -117,6 +118,84 @@ class RedundancyAwarePooling(MaskedPooling):
         return pooled, weights, diagnostics
 
 
+class FrameGroupAttention(MaskedPooling):
+    """Give each complete-link group the score and feature of its best frame."""
+
+    def __init__(self, feature_dim: int, hidden: int = 128, visual_threshold: float = 0.90,
+                 class_threshold: float = 0.95):
+        for threshold in (visual_threshold, class_threshold):
+            if type(threshold) not in (int, float) or not math.isfinite(threshold) or not 0 <= threshold <= 1:
+                raise ValueError("Group similarity thresholds must be finite numbers in [0,1].")
+        super().__init__(feature_dim, mode="attention", hidden=hidden)
+        self.mode = "group_attention"
+        self.semantic = True
+        self.visual_threshold = visual_threshold
+        self.class_threshold = class_threshold
+
+    @staticmethod
+    def _representatives(order, matches):
+        # Groups are created in descending score order, so the first eligible
+        # group already has the most important representative.
+        representatives = [-1] * len(order)
+        groups = []
+        for frame in order:
+            if frame == -1:
+                continue
+            for members in groups:
+                if all(matches[frame][peer] for peer in members):
+                    representatives[frame] = members[0]
+                    members.append(frame)
+                    break
+            else:
+                representatives[frame] = frame
+                groups.append([frame])
+        return representatives
+
+    def forward(self, features: torch.Tensor, mask: torch.Tensor, frame_logits: torch.Tensor):
+        if features.ndim != 3 or mask.shape != features.shape[:2] or mask.dtype != torch.bool:
+            raise ValueError("Expected features [B,T,D] and a Boolean mask [B,T].")
+        if not mask.any(dim=1).all():
+            raise ValueError("Every sample must contain at least one valid frame.")
+        if frame_logits is None or frame_logits.ndim != 3 or frame_logits.shape[:2] != mask.shape or not frame_logits.shape[-1]:
+            raise ValueError("Frame groups require frame_logits [B,T,C].")
+
+        with torch.autocast(device_type=features.device.type, enabled=False):
+            clean = features.float().masked_fill(~mask.unsqueeze(-1), 0)
+            positions = torch.arange(mask.shape[1], device=features.device)
+            with torch.no_grad():
+                visual = self._cosine_similarity(clean.detach())
+                probabilities = frame_logits.detach().float().masked_fill(~mask.unsqueeze(-1), 0).softmax(dim=-1)
+                predicted = probabilities.argmax(dim=-1)
+                matches = ((visual >= self.visual_threshold)
+                           & (self._cosine_similarity(probabilities) >= self.class_threshold)
+                           & (predicted.unsqueeze(2) == predicted.unsqueeze(1)))
+                # Score each exact copy only once. Different GEMM batch shapes
+                # can otherwise break what should be a tie between equal frames.
+                exact = (clean.detach().unsqueeze(2) == clean.detach().unsqueeze(1)).all(dim=-1)
+                earlier = positions <= positions.unsqueeze(1)
+                copies = exact & matches & earlier & mask.unsqueeze(1)
+                canonical = torch.where(copies, positions, mask.shape[1]).amin(dim=-1)
+                is_leader = (canonical == positions) | (canonical == mask.shape[1])
+                canonical = torch.where(copies & is_leader.unsqueeze(1), positions, mask.shape[1]).amin(dim=-1)
+                canonical = torch.where(canonical < mask.shape[1], canonical, positions)
+                unique = mask & (canonical == positions)
+
+            unique_scores = self.scorer(clean[unique].to(self.scorer[0].weight.dtype)).squeeze(-1).float()
+            scores = clean.new_zeros(mask.shape).masked_scatter(unique, unique_scores).gather(1, canonical)
+            masked_scores = scores.masked_fill(~mask, -torch.inf)
+            with torch.no_grad():
+                order = torch.argsort(scores.detach().masked_fill(~unique, -torch.inf), dim=1, descending=True, stable=True)
+                order = order.masked_fill(~unique.gather(1, order), -1)
+                assignments = [self._representatives(row, pairs) for row, pairs in zip(order.tolist(), matches.tolist())]
+                representatives = torch.tensor(assignments, dtype=torch.long, device=features.device).gather(1, canonical)
+                representatives = representatives.masked_fill(~mask, -1)
+                keep = representatives == positions
+            weights = torch.softmax(masked_scores.masked_fill(~keep, -torch.inf), dim=1)
+            pooled = (clean * weights.unsqueeze(-1)).sum(dim=1).to(features.dtype)
+            base_weights = torch.softmax(masked_scores, dim=1)
+        return pooled, weights, {"base_weights": base_weights, "group_representatives": representatives}
+
+
 class FrameClassifier(nn.Module):
     def __init__(
         self, num_classes: int = 13, pooling: str = "mean", pretrained: bool = True,
@@ -124,23 +203,21 @@ class FrameClassifier(nn.Module):
         encoder: nn.Module | None = None, feature_dim: int = 512,
         redundancy_threshold: float = 0.9, redundancy_strength: float = 0.5,
         redundancy_learnable: bool = True, redundancy_semantic: bool = True,
-        dropout: float = 0.0,
+        dropout: float = 0.0, backbone: str = "resnet18",
+        group_visual_threshold: float = 0.90, group_class_threshold: float = 0.95,
     ):
         super().__init__()
         if type(dropout) not in (int, float) or not math.isfinite(dropout) or not 0 <= dropout < 1:
             raise ValueError("dropout must be a finite number in [0,1).")
         if encoder is None:
-            weights = ResNet18_Weights.IMAGENET1K_V1 if pretrained and encoder_weights is None else None
-            encoder = resnet18(weights=weights)
-            if encoder_weights is not None:
-                state = torch.load(encoder_weights, map_location="cpu", weights_only=True)
-                encoder.load_state_dict(state)
-            encoder.fc = nn.Identity()
+            encoder, feature_dim = make_frame_encoder(backbone, pretrained, encoder_weights)
         self.encoder = encoder
         self.feature_dim = feature_dim
         if pooling == "redundancy_attention":
             self.pooling = RedundancyAwarePooling(feature_dim, attention_hidden, redundancy_threshold,
                                                  redundancy_strength, redundancy_learnable, redundancy_semantic)
+        elif pooling == "group_attention":
+            self.pooling = FrameGroupAttention(feature_dim, attention_hidden, group_visual_threshold, group_class_threshold)
         else:
             self.pooling = MaskedPooling(feature_dim, pooling, attention_hidden)
         self.head = nn.Linear(feature_dim, num_classes)
@@ -154,7 +231,7 @@ class FrameClassifier(nn.Module):
             raise ValueError("Every sample must contain at least one valid frame.")
         batch, length = frames.shape[:2]
         valid_indices = mask.reshape(-1).nonzero(as_tuple=True)[0]
-        # Invalid padding never enters ResNet or changes BatchNorm statistics.
+        # Invalid padding never enters the encoder or changes BatchNorm statistics.
         encoded = self.encoder(frames.reshape(-1, *frames.shape[2:])[valid_indices])
         if encoded.shape != (len(valid_indices), self.feature_dim):
             raise ValueError("Encoder returned an unexpected feature shape.")
@@ -162,7 +239,7 @@ class FrameClassifier(nn.Module):
         return features.reshape(batch, length, self.feature_dim)
 
     def classify_features(self, features: torch.Tensor, mask: torch.Tensor) -> dict:
-        if isinstance(self.pooling, RedundancyAwarePooling):
+        if isinstance(self.pooling, (RedundancyAwarePooling, FrameGroupAttention)):
             if features.ndim != 3 or mask.shape != features.shape[:2] or mask.dtype != torch.bool:
                 raise ValueError("Expected features [B,T,D] and a Boolean mask [B,T].")
             frame_logits = None
@@ -193,4 +270,7 @@ def build_model(config: dict, initialize_encoder: bool = True) -> FrameClassifie
         redundancy_learnable=model.get("redundancy_learnable", True),
         redundancy_semantic=model.get("redundancy_semantic", True),
         dropout=model.get("dropout", 0.0),
+        backbone=model.get("backbone", "resnet18"),
+        group_visual_threshold=model.get("group_visual_threshold", 0.90),
+        group_class_threshold=model.get("group_class_threshold", 0.95),
     )

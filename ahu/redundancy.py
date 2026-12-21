@@ -60,6 +60,10 @@ def decoded_fingerprint(image: Image.Image) -> str:
     return hashlib.sha256(f"{image.width}x{image.height}:RGB:".encode() + image.tobytes()).hexdigest()
 
 
+def ssim_thumbnail(image: Image.Image, size: int = 64) -> np.ndarray:
+    return np.asarray(image.convert("L").resize((size, size), Image.Resampling.BILINEAR))
+
+
 def save_contact_sheet(root: Path, pairs: list[dict], path: Path):
     if not pairs:
         return
@@ -185,7 +189,7 @@ def analyze_data(manifest: dict, root: Path, output: Path, split: str = "all", n
                 hashes.append(fingerprint)
                 hash_samples[fingerprint].add(record["sample_id"])
                 if index in needed:
-                    thumbnails[index] = np.asarray(image.convert("L").resize((thumbnail_size, thumbnail_size), Image.Resampling.BILINEAR))
+                    thumbnails[index] = ssim_thumbnail(image, thumbnail_size)
         row = {"sample_id": record["sample_id"], "folder": record["folder"], "primary_label": record["labels"][0], "num_valid_frames": len(paths),
                "exact_duplicate_frames": len(hashes) - len(set(hashes)), "exact_duplicate_fraction": 1 - len(set(hashes)) / len(hashes)}
         for view, chosen in indices.items():

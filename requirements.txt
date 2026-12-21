@@ -1,6 +1,7 @@
 # Install the matching torch/torchvision build for your server's CUDA first.
 torch>=2.2,<3
 torchvision>=0.17,<1
+timm==1.0.11
 numpy>=1.24,<3
 Pillow>=10
 PyYAML>=6

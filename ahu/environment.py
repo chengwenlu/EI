@@ -14,6 +14,7 @@ import sys
 import time
 
 from .common import PROJECT_ROOT
+from .constants import POOLING_MODES
 from .runtime import preload_optional_torch, stage
 
 DEPENDENCIES = {
@@ -35,6 +36,7 @@ PROFILES = {
     "train": ("torch", "torchvision", "numpy", "Pillow", "PyYAML", "scikit-learn", "matplotlib", "tqdm"),
     "evaluate": ("torch", "torchvision", "numpy", "Pillow", "scikit-learn", "matplotlib", "tqdm"),
     "predictions": ("torch", "torchvision", "numpy", "Pillow", "scikit-learn", "matplotlib", "tqdm"),
+    "natural": ("torch", "torchvision", "numpy", "Pillow", "scikit-learn", "scikit-image", "matplotlib", "tqdm"),
     "all": tuple(DEPENDENCIES),
 }
 PROJECT_MODULES = {
@@ -44,6 +46,7 @@ PROJECT_MODULES = {
     "train": ("ahu.dataset", "ahu.models", "ahu.metrics", "ahu.engine", "train"),
     "evaluate": ("ahu.dataset", "ahu.models", "ahu.metrics", "ahu.engine", "evaluate"),
     "predictions": ("ahu.robustness", "analyze_redundancy"),
+    "natural": ("ahu.natural", "analyze_redundancy"),
 }
 STARTUP_ARGUMENTS = {
     "train": ("train.py",),
@@ -51,6 +54,7 @@ STARTUP_ARGUMENTS = {
     "data": ("analyze_redundancy.py", "data"),
     "plot": ("analyze_redundancy.py", "plot", "--input", "unused"),
     "predictions": ("analyze_redundancy.py", "predictions", "--checkpoint", "unused.pt"),
+    "natural": ("analyze_redundancy.py", "natural", "--checkpoint", "unused.pt"),
 }
 
 
@@ -175,7 +179,7 @@ def _model_smoke(device_name: str):
             with stage(f"Initializing synthetic inputs on {device}"):
                 frames = torch.zeros(1, 3, 3, 32, 32, device=device)
                 mask = torch.tensor([[True, True, False]], device=device)
-            for pooling in ("mean", "attention", "redundancy_attention"):
+            for pooling in POOLING_MODES:
                 with stage(f"Checking {pooling} ResNet-18 forward on {device}"):
                     model = FrameClassifier(pretrained=False, pooling=pooling).to(device).eval()
                     with autocast_context(device, device.type == "cuda"):
@@ -195,7 +199,7 @@ def _model_smoke(device_name: str):
             torch.load(buffer, map_location="cpu", weights_only=True)
     finally:
         torch.set_num_threads(original_threads)
-    return f"All three ResNet-18 pooling models, metrics, checkpoint loading and optimizer initialization succeeded on {device}"
+    return f"ResNet-18 pooling modes, metrics, checkpoint loading and optimizer initialization succeeded on {device}"
 
 
 def inspect_environment(profile: str = "all", smoke: bool = False, device: str = "auto", on_result=None, startup_timeout: float = 90.0) -> dict:

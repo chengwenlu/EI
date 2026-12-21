@@ -18,7 +18,7 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
 class AHUDataset(Dataset):
-    def __init__(self, manifest: dict, root: Path, split: str, num_frames: int = 8, image_size: int = 224, seed: int = 42, training: bool | None = None, augmentation: dict | None = None):
+    def __init__(self, manifest: dict, root: Path, split: str, num_frames: int = 8, image_size: int = 224, seed: int = 42, training: bool | None = None, augmentation: dict | None = None, frame_indices: dict | None = None):
         if num_frames < 1 or image_size < 1:
             raise ValueError("num_frames and image_size must be positive.")
         self.records = records_for_split(manifest, split)
@@ -27,6 +27,16 @@ class AHUDataset(Dataset):
         self.training = split == "train" if training is None else training
         validate_augmentation(augmentation)
         self.augmentation = dict(augmentation or {})
+        self.frame_indices = frame_indices
+        if frame_indices is not None:
+            if self.training or not set(frame_indices) <= {record["sample_id"] for record in self.records}:
+                raise ValueError("Fixed frame selections are for evaluation and must belong to the requested split.")
+            self.records = [record for record in self.records if record["sample_id"] in frame_indices]
+            for record in self.records:
+                indices = frame_indices[record["sample_id"]]
+                if (len(indices) != num_frames or any(type(index) is not int for index in indices)
+                        or list(indices) != sorted(set(indices)) or indices[0] < 0 or indices[-1] >= len(record["frames"])):
+                    raise ValueError(f"Invalid fixed frame indices for sample {record['sample_id']}.")
         self.epoch = 0
 
     def __len__(self):
@@ -37,8 +47,11 @@ class AHUDataset(Dataset):
 
     def __getitem__(self, index: int) -> dict:
         record = self.records[index]
-        rng = random.Random(stable_seed(self.seed, f"{self.epoch}:{record['sample_id']}"))
-        indices = sample_indices(len(record["frames"]), self.num_frames, self.training, rng)
+        if self.frame_indices is None:
+            rng = random.Random(stable_seed(self.seed, f"{self.epoch}:{record['sample_id']}"))
+            indices = sample_indices(len(record["frames"]), self.num_frames, self.training, rng)
+        else:
+            indices = self.frame_indices[record["sample_id"]]
         selected = [record["frames"][i] for i in indices]
         # A separate RNG preserves temporal sampling when augmentation is enabled.
         transform = None

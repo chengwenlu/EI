@@ -39,6 +39,17 @@ def probabilities(logits):
     return values / values.sum(axis=-1, keepdims=True)
 
 
+def correct_to_wrong(reference_correct, perturbed_correct) -> dict:
+    reference = np.asarray(reference_correct, dtype=bool)
+    perturbed = np.asarray(perturbed_correct, dtype=bool)
+    if reference.ndim != 1 or reference.shape != perturbed.shape:
+        raise ValueError("Correctness must be aligned per sample.")
+    eligible = int(reference.sum())
+    changed = int((reference & ~perturbed).sum())
+    return {"originally_correct": eligible, "correct_to_wrong_count": changed,
+            "correct_to_wrong_rate": changed / eligible if eligible else None}
+
+
 def save_evaluation(output: Path, metrics: dict, sample_ids: list[str], targets, logits):
     write_json(output / "metrics.json", metrics)
     probs = probabilities(logits)

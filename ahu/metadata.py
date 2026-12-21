@@ -113,6 +113,15 @@ def manifest_fingerprint(manifest: dict) -> str:
     return digest({key: manifest[key] for key in ("schema_version", "classes", "samples", "splits", "split_protocol")})
 
 
+def _class_support(records: list[dict], splits: dict) -> dict:
+    targets = {record["sample_id"]: record["target"] for record in records}
+    support = {}
+    for name, sample_ids in splits.items():
+        counts = Counter(targets[sample_id] for sample_id in sample_ids)
+        support[name] = {label: counts[index] for index, label in enumerate(CLASSES)}
+    return support
+
+
 def make_manifest(root: Path, seed: int = 42, verify_images: bool = True) -> dict:
     from sklearn.model_selection import train_test_split
 
@@ -130,11 +139,84 @@ def make_manifest(root: Path, seed: int = 42, verify_images: bool = True) -> dic
         "label_policy": "first_comma_separated_folder_label_as_in_official_RViT",
         "audit": audit,
     }
-    targets_by_id = {r["sample_id"]: r["target"] for r in records}
-    manifest["class_support"] = {}
-    for name, split_ids in manifest["splits"].items():
-        support = Counter(targets_by_id[sample_id] for sample_id in split_ids)
-        manifest["class_support"][name] = {label: support[index] for index, label in enumerate(CLASSES)}
+    manifest["class_support"] = _class_support(records, manifest["splits"])
+    manifest["fingerprint"] = manifest_fingerprint(manifest)
+    return manifest
+
+
+def make_grouped_manifest(source: dict, report: Path, seed: int = 42) -> dict:
+    """Keep all samples related by decoded exact frame matches together."""
+    from sklearn.model_selection import StratifiedGroupKFold
+
+    records = source["samples"]
+    ids = [record["sample_id"] for record in records]
+    targets = [record["target"] for record in records]
+    summary = json.loads((report / "summary.json").read_text(encoding="utf-8"))
+    duplicates = json.loads((report / "cross_sample_duplicates.json").read_text(encoding="utf-8"))
+    if (not isinstance(summary, dict) or not isinstance(duplicates, list)
+            or summary.get("manifest_fingerprint") != source["fingerprint"]
+            or summary.get("split") != "all" or summary.get("limit_samples") is not None
+            or summary.get("num_samples") != len(ids)
+            or summary.get("num_frames") != sum(len(record["frames"]) for record in records)
+            or summary.get("cross_sample_duplicate_hashes") != len(duplicates)):
+        raise ValueError("The duplicate report must cover every valid frame of the source manifest.")
+
+    parents = {sample_id: sample_id for sample_id in ids}
+
+    def find(sample_id):
+        while sample_id != parents[sample_id]:
+            parents[sample_id] = parents[parents[sample_id]]
+            sample_id = parents[sample_id]
+        return sample_id
+
+    hashes = set()
+    for entry in duplicates:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid cross-sample duplicate record.")
+        sha256, peers = entry.get("decoded_sha256"), entry.get("sample_ids")
+        if (not isinstance(sha256, str) or re.fullmatch(r"[0-9a-f]{64}", sha256) is None or sha256 in hashes
+                or not isinstance(peers, list) or len(peers) < 2
+                or any(not isinstance(peer, str) or peer not in parents for peer in peers)
+                or len(set(peers)) != len(peers)):
+            raise ValueError("Invalid cross-sample duplicate hash or sample IDs.")
+        hashes.add(sha256)
+        for peer in peers[1:]:
+            first, second = sorted((find(peers[0]), find(peer)), key=int)
+            parents[second] = first
+
+    groups = [find(sample_id) for sample_id in ids]
+    folds = 5
+    if len(set(groups)) < folds:
+        raise ValueError("A grouped 80/20 split requires at least five independent sample groups.")
+    splitter = StratifiedGroupKFold(n_splits=folds, shuffle=True, random_state=seed)
+    overall = Counter(targets)
+    desired_val_count = (len(ids) + folds - 1) // folds
+    candidates = []
+    for fold, (train, val) in enumerate(splitter.split(ids, targets, groups)):
+        if not len(train) or not len(val):
+            continue
+        train_counts = Counter(targets[index] for index in train)
+        val_counts = Counter(targets[index] for index in val)
+        missing = sum(not train_counts[target] for target in overall) + sum(not val_counts[target] for target in overall)
+        deviation = sum(abs(folds * val_counts[target] - total) for target, total in overall.items())
+        score = (missing, abs(len(val) - desired_val_count), deviation, fold)
+        candidates.append((score, train, val))
+    if not candidates:
+        raise ValueError("No nonempty training and validation partitions exist for these sample groups.")
+    score, train, val = min(candidates, key=lambda candidate: candidate[0])
+    splits = {"train": [ids[index] for index in train], "val": [ids[index] for index in val]}
+    validation_ids = set(splits["val"])
+    overlap = sum(0 < sum(peer in validation_ids for peer in item["sample_ids"]) < len(item["sample_ids"]) for item in duplicates)
+    if overlap:
+        raise RuntimeError("The grouped split separated samples that share an exact frame.")
+    protocol = {
+        "algorithm": "sklearn.model_selection.StratifiedGroupKFold", "seed": seed,
+        "validation_fraction": 0.2, "stratified": True, "fold_index": score[-1],
+        "grouping": "decoded_exact_frame_connected_components", "num_groups": len(set(groups)),
+        "source_manifest_fingerprint": source["fingerprint"], "duplicate_report_digest": digest(duplicates),
+        "cross_sample_duplicate_hashes": len(duplicates), "cross_split_duplicate_hashes": overlap,
+    }
+    manifest = {**source, "splits": splits, "split_protocol": protocol, "class_support": _class_support(records, splits)}
     manifest["fingerprint"] = manifest_fingerprint(manifest)
     return manifest
 
