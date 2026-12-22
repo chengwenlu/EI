@@ -62,6 +62,23 @@ def validate_model_config(model: dict) -> None:
             value = model.get(key, default)
             if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
                 raise ValueError(f"model.{key} must be a finite number in [0,1].")
+    if pooling == "maxsoft":
+        validate_maxsoft_config(model)
+
+
+def validate_maxsoft_config(model: dict) -> None:
+    if model.get("maxsoft_density", "none") not in {"none", "visual", "visual_class"}:
+        raise ValueError("model.maxsoft_density must be none, visual, or visual_class.")
+    for key, default in (("maxsoft_beta", 1.0), ("maxsoft_strength", 1.0), ("maxsoft_threshold", 0.90)):
+        value = model.get(key, default)
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError(f"model.{key} must be a finite number.")
+        if key == "maxsoft_beta" and value <= 0:
+            raise ValueError("model.maxsoft_beta must be positive.")
+        if key == "maxsoft_strength" and value < 0:
+            raise ValueError("model.maxsoft_strength must be nonnegative.")
+        if key == "maxsoft_threshold" and not 0 <= value < 1:
+            raise ValueError("model.maxsoft_threshold must be in [0,1).")
 
 
 def validate_training_config(config: dict) -> None:

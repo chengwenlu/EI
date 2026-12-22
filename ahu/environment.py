@@ -181,7 +181,7 @@ def _model_smoke(device_name: str):
                 mask = torch.tensor([[True, True, False]], device=device)
             for pooling in POOLING_MODES:
                 with stage(f"Checking {pooling} ResNet-18 forward on {device}"):
-                    model = FrameClassifier(pretrained=False, pooling=pooling).to(device).eval()
+                    model = FrameClassifier(pretrained=False, pooling=pooling, maxsoft_density="visual_class").to(device).eval()
                     with autocast_context(device, device.type == "cuda"):
                         result = model(frames, mask)
                     if device.type == "cuda":

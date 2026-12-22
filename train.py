@@ -62,7 +62,10 @@ def main():
         recipe = {"frozen": "_frozen", "layer4_after_warmup": "_finetune"}.get(config["train"].get("encoder_policy"), "")
         backbone = config["model"]["backbone"]
         prefix = "" if backbone == "resnet18" else f"{backbone}_"
-        config["train"]["output"] = f"runs/{prefix}{config['model']['pooling']}{recipe}_seed{config['train']['seed']}"
+        pooling = config["model"]["pooling"]
+        if pooling == "maxsoft" and config["model"].get("maxsoft_density", "none") != "none":
+            pooling += "_" + config["model"]["maxsoft_density"]
+        config["train"]["output"] = f"runs/{prefix}{pooling}{recipe}_seed{config['train']['seed']}"
     if config["train"]["batch_size"] < 1 or config["train"]["epochs"] < 1 or config["data"]["num_workers"] < 0 or config["data"]["num_frames"] < 1:
         parser.error("Batch size, epochs and num_frames must be positive; num_workers must be nonnegative.")
     validate_model_config(config["model"])

@@ -2,6 +2,7 @@
 
 import copy
 import csv
+import json
 
 import numpy as np
 from PIL import Image
@@ -27,6 +28,7 @@ def tiny_model(config, initialize_encoder=False):
         redundancy_strength=model.get("redundancy_strength", 0.5),
         redundancy_learnable=model.get("redundancy_learnable", True),
         redundancy_semantic=model.get("redundancy_semantic", True),
+        maxsoft_density=model.get("maxsoft_density", "none"),
     )
 
 
@@ -88,7 +90,8 @@ def test_mismatched_split_is_rejected(tiny_manifest):
         validate_checkpoint_manifest({"manifest_fingerprint": "different"}, tiny_manifest)
 
 
-def test_natural_evaluation_uses_one_real_eight_frame_pair(tiny_manifest, tiny_data, tmp_path, monkeypatch):
+@pytest.mark.parametrize("pooling", ["group_attention", "maxsoft"])
+def test_natural_evaluation_uses_one_real_eight_frame_pair(tiny_manifest, tiny_data, tmp_path, monkeypatch, pooling):
     import ahu.engine
 
     monkeypatch.setattr(ahu.engine, "build_model", tiny_model)
@@ -109,7 +112,7 @@ def test_natural_evaluation_uses_one_real_eight_frame_pair(tiny_manifest, tiny_d
 
     config = {
         "data": {"root": str(tiny_data), "num_frames": 8, "image_size": 16, "num_workers": 0},
-        "model": {"backbone": "resnet18", "pooling": "group_attention"},
+        "model": {"backbone": "resnet18", "pooling": pooling, "maxsoft_density": "visual_class"},
         "train": {"seed": 42, "batch_size": 4},
     }
     checkpoint = tmp_path / "model.pt"
@@ -120,4 +123,41 @@ def test_natural_evaluation_uses_one_real_eight_frame_pair(tiny_manifest, tiny_d
     result = analyze_natural_pairs([str(checkpoint)], tmp_path / "natural", pairs_path, manifest_path=str(manifest), device_name="cpu")
     assert result["num_samples"] == 1 and result["fewer_than_eight_frames"] == len(tiny_manifest["splits"]["val"]) - 1
     model, = result["models"]
-    assert model["pooling"] == "group_attention" and set(model["conditions"]) == {"low", "high"}
+    assert model["pooling"] == pooling and set(model["conditions"]) == {"low", "high"}
+    if pooling == "maxsoft":
+        diagnostics = tmp_path / "natural/01_maxsoft/high/frame_diagnostics.jsonl"
+        row, = [json.loads(line) for line in diagnostics.read_text(encoding="utf-8").splitlines()]
+        assert row["sample_id"] == sample["sample_id"] and len(row["evidence_frame_paths"]) == 13
+
+
+@pytest.mark.parametrize("density", ["none", "visual", "visual_class"])
+def test_maxsoft_repetition_and_diagnostics(tiny_manifest, tiny_data, tmp_path, monkeypatch, density):
+    import ahu.engine
+
+    monkeypatch.setattr(ahu.engine, "build_model", tiny_model)
+    config = {
+        "data": {"root": str(tiny_data), "num_frames": 8, "image_size": 16, "num_workers": 0},
+        "model": {"backbone": "resnet18", "pooling": "maxsoft", "maxsoft_density": density},
+        "train": {"seed": 42, "batch_size": 4},
+    }
+    checkpoint = tmp_path / "model.pt"
+    write_json(tmp_path / "manifest.json", tiny_manifest)
+    torch.save({"format_version": 1, "classes": list(CLASSES), "config": config,
+                "model": tiny_model(config).state_dict(), "manifest_fingerprint": tiny_manifest["fingerprint"]}, checkpoint)
+    run_evaluation(str(checkpoint), str(tmp_path / "eval"), device_name="cpu")
+    assert (tmp_path / "eval/frame_diagnostics.jsonl").is_file()
+    output = tmp_path / "copies"
+    output.mkdir()
+    report = analyze_predictions([str(checkpoint)], output, device_name="cpu", copies=(0, 1, 2, 4, 8))
+    model, = report["models"]
+    assert model["maxsoft_density"] == density and model["anchor_weight_semantics"] == "not_applicable"
+    for condition in model["conditions"]:
+        assert condition["mean_anchor_group_weight"] is None
+        assert condition["prediction_flip_rate"] == 0
+        assert condition["correct_to_wrong_count"] == 0
+    rows = [json.loads(line) for line in (output / "01_maxsoft/frame_diagnostics.jsonl").read_text(encoding="utf-8").splitlines()]
+    for row in rows:
+        assert len(row["frame_paths"]) == 3 + row["extra_copies"]
+        assert len(row["surrogate_gradient_weights"]) == len(row["frame_logits"]) == len(row["redundancy_density"]) == len(row["frame_paths"])
+        torch.testing.assert_close(torch.tensor(row["surrogate_gradient_weights"]).sum(dim=0), torch.ones(13))
+        assert all(index in row["valid_frame_positions"] for index in row["evidence_frame_positions"])

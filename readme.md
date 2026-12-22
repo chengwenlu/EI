@@ -59,7 +59,7 @@ python -m pip install -r requirements-server.txt
 python -u check_environment.py --smoke --device cuda:0 --json reports/environment.json
 ```
 
-`check_environment.py` 逐项打印检查开始、结果和耗时，汇总包版本、实际导入异常和所有实验模块的导入结果。它先在独立子进程中检查训练、评估和分析命令的初始化路径，随后检查当前进程中的依赖与模块。每个启动检查默认限时 90 秒，可通过 `--startup-timeout` 调整。`--smoke` 还检查 Pillow 图像处理、SSIM、无界面 PNG 绘图、四种 ResNet-18 聚合方式的前向计算、NumPy 转换、指标、检查点加载，以及优化器和混合精度组件的初始化。检查使用合成输入和随机权重。`--device cuda:0` 会验证 GPU 0 推理，CPU 环境可使用 `--device cpu`。
+`check_environment.py` 逐项打印检查开始、结果和耗时，汇总包版本、实际导入异常和所有实验模块的导入结果。它先在独立子进程中检查训练、评估和分析命令的初始化路径，随后检查当前进程中的依赖与模块。每个启动检查默认限时 90 秒，可通过 `--startup-timeout` 调整。`--smoke` 还检查 Pillow 图像处理、SSIM、无界面 PNG 绘图、五种 ResNet-18 聚合方式的前向计算、NumPy 转换、指标、检查点加载，以及优化器和混合精度组件的初始化。检查使用合成输入和随机权重。`--device cuda:0` 会验证 GPU 0 推理，CPU 环境可使用 `--device cpu`。
 
 可通过 `--profile prepare`、`--profile data`、`--profile plot`、`--profile train`、`--profile evaluate` 或 `--profile predictions` 检查单个入口。默认 `all` 检查所有运行依赖。各实验入口也会在导入其功能模块前汇总缺少的直接依赖，并显示安装命令。
 
@@ -231,6 +231,16 @@ python -u run_ahu_experiments.py --device cuda:0 --output runs/ahu_multibackbone
 新版 `group_attention` 按原始注意力顺序对帧分组。候选帧须与组内每一帧都满足外观相似、类别概率相似和首选类别一致，再以组内最高分帧参与组间注意力。分组过程排除填充帧。每个先导主干的自然对照对同一视频使用两组各 8 帧的真实输入，两个采样组使用相同时间分段。
 
 输出目录中的 `status.json`、各 `attempt-*.log` 和 `results.csv` 分别记录队列状态、子进程日志和分类及人工重复帧结果。`summary.json` 指向成对正确转错误率和自然相似帧评估报告。`natural_frame_pairs.json` 保存供不同模型重用的帧索引和 SSIM。
+
+## V3 Maxsoft 与重复度校正
+
+V3 使用逐类最大值前向和按自然帧重复度校正的软反向，支持原 Maxsoft、视觉校正和完整 V3。两种主干、五组方法和三个训练种子的串行入口为 `run_ahu_v3.py`，完整队列 30 项，先导队列 10 项。
+
+```bash
+python -u run_ahu_v3.py --dry-run
+```
+
+训练、评估、诊断字段和本地测试见 [V3 运行说明](docs/v3.md)。
 
 ## 验证已有检查点
 

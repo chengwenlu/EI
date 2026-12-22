@@ -49,3 +49,16 @@ def test_recipe_seed_override_keeps_output_distinct(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["train.py", "--config", "configs/attention_frozen.yaml", "--seed", "7"])
     train.main()
     assert captured["config"]["train"]["output"] == "runs/attention_frozen_seed7"
+
+
+def test_v3_cli_preserves_density_and_uses_a_distinct_output(monkeypatch):
+    import ahu.engine
+    import train
+
+    captured = {}
+    monkeypatch.setattr(ahu.engine, "run_training", lambda config, resume: captured.update(config=config))
+    monkeypatch.setattr(sys, "argv", ["train.py", "--config", "configs/v3.yaml", "--seed", "43", "--no-pretrained"])
+    train.main()
+    assert captured["config"]["model"]["pooling"] == "maxsoft"
+    assert captured["config"]["model"]["maxsoft_density"] == "visual_class"
+    assert captured["config"]["train"]["output"] == "runs/maxsoft_visual_class_seed43"

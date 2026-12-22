@@ -1,0 +1,28 @@
+data:
+  root: dataset/AHU-2025/Processed Data
+  manifest: artifacts/ahu_grouped_seed42.json
+  image_size: 224
+  num_frames: 8
+  num_workers: 4
+model:
+  backbone: resnet18
+  pooling: maxsoft
+  pretrained: true
+  encoder_weights: null
+  attention_hidden: 128
+  maxsoft_density: visual_class
+  maxsoft_beta: 1.0
+  maxsoft_strength: 1.0
+  maxsoft_threshold: 0.90
+train:
+  seed: 42
+  epochs: 50
+  batch_size: 8
+  encoder_policy: full
+  learning_rate: 0.0001
+  weight_decay: 0.0001
+  selection_metric: top1
+  early_stopping_patience: 0
+  amp: true
+  device: auto
+  output: runs/maxsoft_visual_class_seed42

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import copy
 import csv
 from itertools import combinations
@@ -13,6 +14,7 @@ from tqdm import tqdm
 
 from .common import plotting_pyplot, project_path, stable_seed, write_json
 from .constants import CLASSES
+from .diagnostics import write_frame_diagnostics
 from .engine import load_checkpoint, make_loader, model_from_checkpoint, resolve_device, validate_checkpoint_manifest
 from .metadata import load_manifest
 from .metrics import classification_metrics, correct_to_wrong, probabilities, save_evaluation
@@ -93,42 +95,53 @@ def analyze_predictions(checkpoint_paths: list[str], output: Path, data_root: st
         logits_by_copies = {k: [] for k in copies}
         rows, targets, sample_ids = [], [], []
         max_control_error = 0.0
-        for batch in tqdm(loader, desc=f"Repetition {label}"):
-            frames, mask = (batch[key].to(device) for key in ("frames", "mask"))
-            features = model.encode(frames, mask)
-            original = model.classify_features(features, mask)
-            anchors = select_anchors(batch["sample_ids"], mask)
-            indices = torch.arange(len(mask), device=device)
-            baseline_logits = original["logits"].cpu().numpy()
-            baseline_probs = probabilities(baseline_logits)
-            control = model.classify_features(features.repeat_interleave(2, dim=1), mask.repeat_interleave(2, dim=1))["logits"]
-            error = (control - original["logits"]).abs().max().item()
-            max_control_error = max(max_control_error, error)
-            if not torch.allclose(control, original["logits"], rtol=1e-5, atol=1e-5):
-                raise RuntimeError("Uniform repetition changed predictions. Check pooling masks before interpreting this experiment.")
-            for k in copies:
-                repeated, repeated_mask = append_repeated_features(features, mask, anchors, k)
-                result = original if k == 0 else model.classify_features(repeated, repeated_mask)
-                logits = result["logits"].cpu().numpy()
-                probs = probabilities(logits)
-                logits_by_copies[k].append(logits)
-                anchor_mass = result["weights"][indices, anchors] + (result["weights"][:, -k:].sum(dim=1) if k else 0)
-                base_mass = original["weights"][indices, anchors]
-                for index, sample_id in enumerate(batch["sample_ids"]):
-                    target = int(batch["targets"][index])
-                    rows.append({
-                        "sample_id": sample_id, "target": CLASSES[target], "extra_copies": k,
-                        "valid_base_frames": int(mask[index].sum()),
-                        "anchor_frame": batch["frame_paths"][index][int(anchors[index])],
-                        "baseline_prediction": CLASSES[int(baseline_logits[index].argmax())],
-                        "prediction": CLASSES[int(logits[index].argmax())],
-                        "prediction_flipped": bool(logits[index].argmax() != baseline_logits[index].argmax()),
-                        "probability_l1_change": float(np.abs(probs[index] - baseline_probs[index]).sum()),
-                        "target_probability_delta": float(probs[index, target] - baseline_probs[index, target]),
-                        "baseline_anchor_weight": float(base_mass[index]), "repeated_anchor_group_weight": float(anchor_mass[index]),
-                    })
-            targets.extend(batch["targets"].tolist())
-            sample_ids.extend(batch["sample_ids"])
+        diagnostic_context = ((folder / "frame_diagnostics.jsonl").open("w", encoding="utf-8")
+                              if model.pooling.mode == "maxsoft" else nullcontext(None))
+        with diagnostic_context as diagnostic_file:
+            for batch in tqdm(loader, desc=f"Repetition {label}"):
+                frames, mask = (batch[key].to(device) for key in ("frames", "mask"))
+                features = model.encode(frames, mask)
+                original = model.classify_features(features, mask)
+                anchors = select_anchors(batch["sample_ids"], mask)
+                indices = torch.arange(len(mask), device=device)
+                baseline_logits = original["logits"].cpu().numpy()
+                baseline_probs = probabilities(baseline_logits)
+                control = model.classify_features(features.repeat_interleave(2, dim=1), mask.repeat_interleave(2, dim=1))["logits"]
+                error = (control - original["logits"]).abs().max().item()
+                max_control_error = max(max_control_error, error)
+                if not torch.allclose(control, original["logits"], rtol=1e-5, atol=1e-5):
+                    raise RuntimeError("Uniform repetition changed predictions. Check pooling masks before interpreting this experiment.")
+                for k in copies:
+                    repeated, repeated_mask = append_repeated_features(features, mask, anchors, k)
+                    result = original if k == 0 else model.classify_features(repeated, repeated_mask)
+                    logits = result["logits"].cpu().numpy()
+                    if diagnostic_file is not None:
+                        repeated_paths = [paths + [paths[int(anchor)]] * k
+                                          for paths, anchor in zip(batch["frame_paths"], anchors.tolist())]
+                        write_frame_diagnostics(diagnostic_file, result, batch["sample_ids"], repeated_mask,
+                                                repeated_paths, extra_copies=k)
+                    probs = probabilities(logits)
+                    logits_by_copies[k].append(logits)
+                    anchor_mass = base_mass = None
+                    if result["weights"] is not None:
+                        anchor_mass = result["weights"][indices, anchors] + (result["weights"][:, -k:].sum(dim=1) if k else 0)
+                        base_mass = original["weights"][indices, anchors]
+                    for index, sample_id in enumerate(batch["sample_ids"]):
+                        target = int(batch["targets"][index])
+                        rows.append({
+                            "sample_id": sample_id, "target": CLASSES[target], "extra_copies": k,
+                            "valid_base_frames": int(mask[index].sum()),
+                            "anchor_frame": batch["frame_paths"][index][int(anchors[index])],
+                            "baseline_prediction": CLASSES[int(baseline_logits[index].argmax())],
+                            "prediction": CLASSES[int(logits[index].argmax())],
+                            "prediction_flipped": bool(logits[index].argmax() != baseline_logits[index].argmax()),
+                            "probability_l1_change": float(np.abs(probs[index] - baseline_probs[index]).sum()),
+                            "target_probability_delta": float(probs[index, target] - baseline_probs[index, target]),
+                            "baseline_anchor_weight": float(base_mass[index]) if base_mass is not None else None,
+                            "repeated_anchor_group_weight": float(anchor_mass[index]) if anchor_mass is not None else None,
+                        })
+                targets.extend(batch["targets"].tolist())
+                sample_ids.extend(batch["sample_ids"])
         base_logits = np.concatenate(logits_by_copies[0])
         base_metrics = classification_metrics(targets, base_logits)
         baseline_folder = folder / "baseline"
@@ -149,12 +162,14 @@ def analyze_predictions(checkpoint_paths: list[str], output: Path, data_root: st
                                **transitions,
                                "prediction_flip_rate": float(np.mean([r["prediction_flipped"] for r in selected])),
                                "mean_probability_l1_change": float(np.mean([r["probability_l1_change"] for r in selected])),
-                               "mean_anchor_group_weight": float(np.mean([r["repeated_anchor_group_weight"] for r in selected]))})
+                               "mean_anchor_group_weight": float(np.mean([r["repeated_anchor_group_weight"] for r in selected])) if original["weights"] is not None else None})
         with (folder / "per_sample.csv").open("w", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
         report = {"model": label, "backbone": config["model"].get("backbone", "resnet18"), "pooling": config["model"]["pooling"],
+                  "maxsoft_density": config["model"].get("maxsoft_density", "none") if config["model"]["pooling"] == "maxsoft" else None,
+                  "anchor_weight_semantics": "not_applicable" if original["weights"] is None else "forward_pooling_attention",
                   "checkpoint": str(project_path(checkpoint_path)), "split": split, "num_samples": len(targets),
                   "uniform_repetition_max_logit_error": max_control_error, "conditions": conditions}
         with stage(f"Saving repetition statistics to {folder}"):

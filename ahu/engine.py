@@ -23,6 +23,7 @@ from tqdm import tqdm
 from .common import new_output_dir, project_path, validate_training_config, write_json
 from .constants import CLASSES
 from .dataset import AHUDataset, collate_samples, seed_worker
+from .diagnostics import write_frame_diagnostics
 from .environment import package_version
 from .metadata import load_manifest
 from .metrics import classification_metrics, save_evaluation
@@ -71,20 +72,26 @@ def create_grad_scaler(enabled: bool):
 
 
 @torch.inference_mode()
-def infer(model, loader, device: torch.device, amp: bool = False):
+def infer(model, loader, device: torch.device, amp: bool = False, diagnostics_path: Path | None = None):
     model.eval()
     all_logits, targets, sample_ids = [], [], []
     total_loss = 0.0
     loss_fn = nn.CrossEntropyLoss(reduction="sum")
-    for batch in tqdm(loader, desc="Validation", leave=False):
-        frames, mask, labels = (batch[key].to(device, non_blocking=True) for key in ("frames", "mask", "targets"))
-        with autocast_context(device, amp):
-            logits = model(frames, mask)["logits"]
-            loss = loss_fn(logits, labels)
-        total_loss += loss.item()
-        all_logits.append(logits.float().cpu().numpy())
-        targets.extend(batch["targets"].tolist())
-        sample_ids.extend(batch["sample_ids"])
+    export = diagnostics_path is not None and model.pooling.mode == "maxsoft"
+    context = diagnostics_path.open("w", encoding="utf-8") if export else nullcontext(None)
+    with context as diagnostic_file:
+        for batch in tqdm(loader, desc="Validation", leave=False):
+            frames, mask, labels = (batch[key].to(device, non_blocking=True) for key in ("frames", "mask", "targets"))
+            with autocast_context(device, amp):
+                result = model(frames, mask)
+                logits = result["logits"]
+                loss = loss_fn(logits, labels)
+            if diagnostic_file is not None:
+                write_frame_diagnostics(diagnostic_file, result, batch["sample_ids"], mask, batch["frame_paths"])
+            total_loss += loss.item()
+            all_logits.append(logits.float().cpu().numpy())
+            targets.extend(batch["targets"].tolist())
+            sample_ids.extend(batch["sample_ids"])
     if not targets:
         raise ValueError("Cannot evaluate an empty split.")
     logits = np.concatenate(all_logits)
@@ -399,7 +406,7 @@ def run_evaluation(checkpoint_path: str, output_path: str, split: str = "val", d
     with stage(f"Initializing evaluation model on {device}"):
         model = model_from_checkpoint(checkpoint, device)
     output = new_output_dir(output_path)
-    metrics, sample_ids, targets, logits = infer(model, loader, device, amp=False)
+    metrics, sample_ids, targets, logits = infer(model, loader, device, amp=False, diagnostics_path=output / "frame_diagnostics.jsonl")
     metrics["split"] = split
     metrics["checkpoint"] = str(project_path(checkpoint_path))
     metrics["manifest_fingerprint"] = manifest["fingerprint"]

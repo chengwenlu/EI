@@ -16,4 +16,4 @@ TIMM_WEIGHTS = {
     "mobilenetv4_conv_medium": "mobilenetv4_conv_medium.e500_r256_in1k",
     "mambaout_tiny": "mambaout_tiny.in1k",
 }
-POOLING_MODES = ("mean", "attention", "redundancy_attention", "group_attention")
+POOLING_MODES = ("mean", "attention", "redundancy_attention", "group_attention", "maxsoft")

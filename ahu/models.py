@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .backbones import make_frame_encoder
+from .common import validate_maxsoft_config
 
 
 class MaskedPooling(nn.Module):
@@ -45,6 +46,67 @@ class MaskedPooling(nn.Module):
             weights = torch.softmax(scores.masked_fill(~mask, -torch.inf), dim=1)
         pooled = (features.masked_fill(~mask.unsqueeze(-1), 0) * weights.unsqueeze(-1)).sum(dim=1)
         return pooled, weights
+
+
+class _MaxsoftFunction(torch.autograd.Function):
+    """Maxsoft's hard forward with the explicitly specified soft surrogate.
+
+    The forward/backward split follows Jafarinia et al., NeurIPS 2025,
+    https://github.com/jafarinia/maxsoft. Density correction is our AHU variant.
+    """
+
+    @staticmethod
+    def forward(ctx, frame_logits, mask, gradient_weights):
+        ctx.save_for_backward(gradient_weights)
+        return frame_logits.masked_fill(~mask.unsqueeze(-1), -torch.inf).amax(dim=1)
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        gradient_weights, = ctx.saved_tensors
+        return grad_output.unsqueeze(1) * gradient_weights, None, None
+
+
+class MaxsoftPooling(nn.Module):
+    """Classwise max scores with optional redundancy-corrected soft backward."""
+
+    def __init__(self, density: str = "none", beta: float = 1.0, strength: float = 1.0,
+                 threshold: float = 0.90):
+        super().__init__()
+        validate_maxsoft_config({"maxsoft_density": density, "maxsoft_beta": beta,
+                                 "maxsoft_strength": strength, "maxsoft_threshold": threshold})
+        self.mode = "maxsoft"
+        self.density = density
+        self.beta, self.strength, self.threshold = float(beta), float(strength), float(threshold)
+
+    def forward(self, features: torch.Tensor, mask: torch.Tensor, frame_logits: torch.Tensor) -> dict:
+        if features.ndim != 3 or mask.shape != features.shape[:2] or mask.dtype != torch.bool:
+            raise ValueError("Expected features [B,T,D] and a Boolean mask [B,T].")
+        if not mask.any(dim=1).all():
+            raise ValueError("Every sample must contain at least one valid frame.")
+        if frame_logits.ndim != 3 or frame_logits.shape[:2] != mask.shape or frame_logits.shape[-1] < 1:
+            raise ValueError("Maxsoft requires frame_logits [B,T,C].")
+        with torch.autocast(device_type=features.device.type, enabled=False):
+            scores = frame_logits.float().masked_fill(~mask.unsqueeze(-1), 0)
+            with torch.no_grad():
+                density = torch.ones_like(mask, dtype=torch.float32)
+                if self.density != "none":
+                    clean = features.detach().float().masked_fill(~mask.unsqueeze(-1), 0)
+                    similarity = MaskedPooling._cosine_similarity(clean)
+                    affinity = ((similarity - self.threshold) / (1 - self.threshold)).clamp(0, 1)
+                    if self.density == "visual_class":
+                        probabilities = scores.detach().softmax(dim=-1)
+                        affinity = affinity * MaskedPooling._cosine_similarity(probabilities).clamp(0, 1)
+                    valid_pairs = mask.unsqueeze(2) & mask.unsqueeze(1)
+                    diagonal = torch.eye(mask.shape[1], device=mask.device, dtype=torch.bool)
+                    affinity = affinity.masked_fill(~valid_pairs | diagonal.unsqueeze(0), 0)
+                    density = 1 + affinity.sum(dim=-1)
+                gradient_scores = self.beta * scores.detach() - self.strength * density.log().unsqueeze(-1)
+                gradient_weights = gradient_scores.masked_fill(~mask.unsqueeze(-1), -torch.inf).softmax(dim=1)
+                evidence_indices = scores.masked_fill(~mask.unsqueeze(-1), -torch.inf).argmax(dim=1)
+            logits = _MaxsoftFunction.apply(scores, mask, gradient_weights)
+        return {"logits": logits, "weights": None, "frame_logits": scores,
+                "gradient_weights": gradient_weights, "redundancy_density": density.masked_fill(~mask, 0),
+                "evidence_frame_indices": evidence_indices}
 
 
 class RedundancyAwarePooling(MaskedPooling):
@@ -205,6 +267,8 @@ class FrameClassifier(nn.Module):
         redundancy_learnable: bool = True, redundancy_semantic: bool = True,
         dropout: float = 0.0, backbone: str = "resnet18",
         group_visual_threshold: float = 0.90, group_class_threshold: float = 0.95,
+        maxsoft_density: str = "none", maxsoft_beta: float = 1.0,
+        maxsoft_strength: float = 1.0, maxsoft_threshold: float = 0.90,
     ):
         super().__init__()
         if type(dropout) not in (int, float) or not math.isfinite(dropout) or not 0 <= dropout < 1:
@@ -213,7 +277,9 @@ class FrameClassifier(nn.Module):
             encoder, feature_dim = make_frame_encoder(backbone, pretrained, encoder_weights)
         self.encoder = encoder
         self.feature_dim = feature_dim
-        if pooling == "redundancy_attention":
+        if pooling == "maxsoft":
+            self.pooling = MaxsoftPooling(maxsoft_density, maxsoft_beta, maxsoft_strength, maxsoft_threshold)
+        elif pooling == "redundancy_attention":
             self.pooling = RedundancyAwarePooling(feature_dim, attention_hidden, redundancy_threshold,
                                                  redundancy_strength, redundancy_learnable, redundancy_semantic)
         elif pooling == "group_attention":
@@ -239,6 +305,11 @@ class FrameClassifier(nn.Module):
         return features.reshape(batch, length, self.feature_dim)
 
     def classify_features(self, features: torch.Tensor, mask: torch.Tensor) -> dict:
+        if isinstance(self.pooling, MaxsoftPooling):
+            with torch.autocast(device_type=features.device.type, enabled=False):
+                clean = features.float().masked_fill(~mask.unsqueeze(-1), 0)
+                frame_logits = F.linear(self.dropout(clean), self.head.weight.float(), self.head.bias.float())
+                return {**self.pooling(features, mask, frame_logits), "features": features}
         if isinstance(self.pooling, (RedundancyAwarePooling, FrameGroupAttention)):
             if features.ndim != 3 or mask.shape != features.shape[:2] or mask.dtype != torch.bool:
                 raise ValueError("Expected features [B,T,D] and a Boolean mask [B,T].")
@@ -273,4 +344,8 @@ def build_model(config: dict, initialize_encoder: bool = True) -> FrameClassifie
         backbone=model.get("backbone", "resnet18"),
         group_visual_threshold=model.get("group_visual_threshold", 0.90),
         group_class_threshold=model.get("group_class_threshold", 0.95),
+        maxsoft_density=model.get("maxsoft_density", "none"),
+        maxsoft_beta=model.get("maxsoft_beta", 1.0),
+        maxsoft_strength=model.get("maxsoft_strength", 1.0),
+        maxsoft_threshold=model.get("maxsoft_threshold", 0.90),
     )

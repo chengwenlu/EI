@@ -100,6 +100,7 @@ def analyze_natural_pairs(checkpoint_paths: list[str], output: Path, pairs_path:
                "num_samples": len(plan["pairs"]), "validation_samples": plan["validation_samples"],
                "fewer_than_eight_frames": plan["fewer_than_eight_frames"],
                "without_threshold_separation": plan["without_threshold_separation"], "models": []}
+    per_model = {}
     for number, path in enumerate(checkpoint_paths, start=1):
         checkpoint = first if number == 1 else load_checkpoint(path)
         validate_checkpoint_manifest(checkpoint, manifest)
@@ -118,12 +119,12 @@ def analyze_natural_pairs(checkpoint_paths: list[str], output: Path, pairs_path:
         model = model_from_checkpoint(checkpoint, device)
         predictions, conditions = {}, {}
         for condition, indices in selected.items():
-            _, loader = make_loader(config, manifest, "val", device, frame_indices=indices)
-            metrics, sample_ids, targets, logits = infer(model, loader, device, amp=False)
-            if sample_ids != [row["sample_id"] for row in plan["pairs"]]:
-                raise ValueError("Natural predictions and saved frame selections have different sample orders.")
             folder = output / label / condition
             folder.mkdir(parents=True)
+            _, loader = make_loader(config, manifest, "val", device, frame_indices=indices)
+            metrics, sample_ids, targets, logits = infer(model, loader, device, amp=False, diagnostics_path=folder / "frame_diagnostics.jsonl")
+            if sample_ids != [row["sample_id"] for row in plan["pairs"]]:
+                raise ValueError("Natural predictions and saved frame selections have different sample orders.")
             save_evaluation(folder, metrics, sample_ids, targets, logits)
             predictions[condition] = logits.argmax(axis=1)
             conditions[condition] = {key: metrics[key] for key in ("top1", "top3", "macro_f1", "missing_classes")}
@@ -131,8 +132,18 @@ def analyze_natural_pairs(checkpoint_paths: list[str], output: Path, pairs_path:
         transitions = correct_to_wrong(low == targets, high == targets)
         summary["models"].append({"model": label, "backbone": config["model"].get("backbone", "resnet18"),
                                   "pooling": pooling, "checkpoint": str(project_path(path)), "conditions": conditions,
+                                  "maxsoft_density": config["model"].get("maxsoft_density", "none") if pooling == "maxsoft" else None,
                                   "prediction_flip_rate": float(np.mean(low != high)), **transitions})
+        per_model[label] = predictions
         del model
+    paired = []
+    for (reference, left), (candidate, right) in combinations(per_model.items(), 2):
+        common_correct = (left["low"] == targets) & (right["low"] == targets)
+        paired.append({"reference": reference, "candidate": candidate,
+                       "common_originally_correct": int(common_correct.sum()),
+                       "reference_result": correct_to_wrong(common_correct, left["high"] == targets),
+                       "candidate_result": correct_to_wrong(common_correct, right["high"] == targets)})
+    summary["paired_correct_to_wrong"] = paired
     write_json(output / "summary.json", summary, atomic=True)
     print(f"Natural frame comparison saved to {output} ({summary['num_samples']} paired samples).", flush=True)
     return summary
