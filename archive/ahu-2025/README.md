@@ -1,58 +1,46 @@
 # AHU-2025 实验归档
 
-AHU 项目使用多帧超声图像做 13 类样本级分类，研究重复帧是否改变模型预测，以及冗余校正能否改善分类。采用官方 RViT 的首标签训练口径。原始运行说明见 [AHU 交接记录](../../AHU_HANDOFF.md)。
+**本阶段研究于 2026-12-24 00:43（UTC+8）结束，服务器 V3 队列已停止。** 这一阶段尝试用重复帧校正改善超声视频分类。分类收益随方法、主干和训练种子变化，当前结果尚未支持稳定提升的结论。
 
-## 实验与划分
+## 做过的尝试
 
-- 首轮使用原样本级划分，共 1,296 例训练、325 例验证，按验证 Top-3 选模。后续核查发现跨划分共享 201 个精确帧哈希。这一轮的结果保留为早期证据。
-- 八主干与 V3 改用按共享精确帧分组的划分。样本数仍为 1,296/325，跨划分精确帧哈希数为 0。V3 共用这个固定划分，训练 seed 42、43、44 改变训练随机性，检查点按验证 Top-1 选择。
-- 人工扰动保留原输入并追加同一有效帧的 1、2、4、8 个副本。自然对照使用 151 例同视频的真实 8 帧配对，输入中最大帧对 SSIM 分处 0.90 阈值两侧。真实帧替换同时可能改变视角和分类证据。
-- 翻转率统计全部受测视频的首选类别变化。正确转错误率以各方法原来判对的视频为分母。各轮验证集同时用于选模，表格记录验证结果。
+| 尝试 | 做法 | 主要结果 |
+| --- | --- | --- |
+| 基线与 V1 | 比较平均池化、普通注意力，以及根据视觉和分类一致性校正重复度的注意力。 | 首轮追加 8 份同帧副本时，V1 翻转率由普通注意力的 13.54% 降至 7.69%。常规 Top-3 持平，Top-1 和 Macro-F1 较低。 |
+| 训练配置 | 尝试冻结主干，以及先冻结、再微调最后一层。 | 普通注意力的验证 Top-1 分别为 37.85% 和 38.15%，属于训练配置探索。 |
+| 八主干与 V2 | 在分组去重划分上复核 V1，并在两个主干上尝试相似帧分组。 | V1 的常规 Top-1 五升、一平、两降，最高为 MambaOut-Tiny 的 43.08%。V2 实现精确复制零翻转，常规 Top-1 一降一平。 |
+| V3 | 比较原 Maxsoft、仅视觉校正、视觉与分类一致性联合校正，训练种子为 42、43、44。 | 已评估的四个分组中，完整 V3 相对原 Maxsoft 的常规 Top-1 一升三降。三种 Maxsoft 变体均记录到精确复制零翻转。 |
 
-## 方法与结论
+首轮以验证 Top-3 选模，原划分发现 201 个跨训练/验证的精确帧哈希。八主干与 V3 使用分组划分，跨划分精确帧哈希数为 0。各轮均为 1,296 例训练、325 例验证，验证集兼用于选模。
 
-| 方法 | 实测结果 |
-| --- | --- |
-| **V1 冗余校正注意力** | 首轮追加 8 份时，翻转率由普通注意力的 13.54% 降至 7.69%。两种方法的常规 Top-3 均为 71.38%，V1 的 Top-1 和 Macro-F1 较低。换用分组划分后，V1 在八个主干上均降低追加 8 份的翻转率，常规 Top-1 五升、一平、两降。 |
-| **V2 帧组注意力** | ResNet-18 和 EfficientNet-B0 在追加 1、2、4、8 份时均为零翻转。相对普通注意力，常规 Top-1 一降一平，两个主干在自然高相似帧输入上的 Top-1 均较低。 |
-| **V3 冗余校正 Maxsoft** | 原 Maxsoft、视觉校正和完整 V3 在已评估的分组中均实现精确复制零翻转，三者共用逐类最大值前向。完整 V3 的训练校正需要通过同种子对照判断增益，当前常规 Top-1 和自然帧稳定性结果见下表。 |
+## 最后保留的结果
 
-V1 机制见 [冗余校正注意力说明](../../docs/redundancy_attention.md)。V3 机制、训练矩阵和选模规则见 [V3 实验说明](../../docs/v3.md)。
+- [首轮分类结果](results/first_round_classification.csv)、[复制帧结果](results/first_round_repetition.csv) 和 [验证子组结果](results/first_round_validation_subgroups.csv)。
+- [八主干模型对照](results/multibackbone_model_comparison.csv)。
+- [V3 结果表](results/v3_results.csv) 和 [结束记录](results/v3_snapshot.json)，保存了已完成的 8 项评估，共 140 行。评估覆盖两个主干的 seed 42、43。
 
-## V3 结果快照
+下表为完整 V3 减去同种子原 Maxsoft 的常规分类差值，单位为百分点。
 
-服务器于 **2026-12-24 00:24（UTC+8）** 核查，训练完成 **21/30** 项，评估完成 **8/12** 项。ResNet-18 与 MambaOut-Tiny 各有 seed 42、43 的完整评估。核查时正在训练 ResNet-18 的 seed 44 V1。
-
-下表为使用 325 例验证样本的同种子差值，差值按完整 V3 减去原 Maxsoft 计算，单位为百分点。
-
-| 主干 | 训练 seed | Δ Top-1 | Δ Top-3 | Δ Macro-F1 |
+| 主干 | 训练种子 | Δ Top-1 | Δ Top-3 | Δ Macro-F1 |
 | --- | ---: | ---: | ---: | ---: |
 | ResNet-18 | 42 | −2.77 | 0.00 | −1.69 |
 | ResNet-18 | 43 | +1.85 | +1.54 | +2.54 |
 | MambaOut-Tiny | 42 | −1.54 | −3.69 | +2.33 |
 | MambaOut-Tiny | 43 | −1.85 | −0.92 | −3.65 |
 
-自然帧配对的两个种子平均翻转率，ResNet-18 从原 Maxsoft 的 25.17% 到 V3 的 25.83%，MambaOut-Tiny 从 16.23% 到 18.54%。MambaOut-Tiny 的 seed 43 在高相似输入上的正确转错误率由 8.62% 降至 5.36%。不同种子和指标的表现有差异，双目标仍待 seed 44 评估之后复核。
+在 151 例同视频真实帧配对中，两个种子的平均翻转率，ResNet-18 从原 Maxsoft 的 25.17% 到 V3 的 25.83%，MambaOut-Tiny 从 16.23% 到 18.54%。翻转率描述首选类别的变化，分类表现还取决于改判是否正确。自然帧替换也可能改变视角和分类证据。
 
-## 结果和复现入口
-
-| 归档结果 | 原始证据位置 |
-| --- | --- |
-| [首轮分类](results/first_round_classification.csv)、[人工重复帧](results/first_round_repetition.csv)、[验证子组](results/first_round_validation_subgroups.csv) | 本地 `reports/completed_experiment_review/analysis/`。完整报告为该目录的 `report.md`。 |
-| [八主干模型对照](results/multibackbone_model_comparison.csv) | 本地 `reports/ahu_multibackbone_review_20261222/`。完整报告及取证记录分别为 `report.md` 和 `evidence/`。 |
-| [V3 结果表](results/v3_results.csv) 和 [核查快照](results/v3_snapshot.json) | 服务器 `/mnt/nas/yizheng/ljj/EI/runs/ahu_v3`。结果表的 140 行已与 8 份原始评估核对。核查快照保存原始文件的 SHA-256、覆盖范围和相对路径。 |
-
-V3 结果表中的率和分数使用 0–1。首轮和八主干结果表的百分比列以 `_percent` 标记。
-
-- **分组索引**位于本地 `artifacts/ahu_grouped_seed42.json`。服务器 V3 输出保存为 `manifest.json`。
-- **自然帧清单**位于本地八主干报告的 `evidence/natural_frame_pairs.json`。V3 输出目录保留同名快照。两份本地输入的指纹已与 V3 计划核对。
-- **配置与产物**可从 [V3 单次训练配置](../../configs/v3.yaml)、[V3 串行入口](../../run_ahu_v3.py) 及服务器输出的 `plan.json` 追溯。训练权重留在对应的 `models/` 子目录，原始评估在 `evaluations/` 下。
+停止时完成训练 **21/30** 项、评估 **8/12** 项。ResNet-18 的 seed 44 V1 被中断，其余待运行项随队列结束。服务器原始产物位于 `/mnt/nas/yizheng/ljj/EI/runs/ahu_v3`。
 
 ## 可复用代码
 
-| 用途 | 入口 | 接入新数据时要核对的内容 |
-| --- | --- | --- |
-| 帧编码与多帧聚合 | [帧主干](../../ahu/backbones.py)、[注意力与 Maxsoft](../../ahu/models.py) | 输入图像、有效帧掩码、类别数 |
-| 训练与断点续跑 | [训练引擎](../../ahu/engine.py) | 数据加载、选模依据、检查点配置 |
-| 分组划分和跨划分去重 | [索引与分组](../../ahu/metadata.py)、[帧相似度分析](../../ahu/redundancy.py) | 视频或患者标识、官方划分、解码重复帧 |
-| 重复帧与自然帧对照 | [精确复制评估](../../ahu/robustness.py)、[自然帧配对](../../ahu/natural.py)、[分类与转错指标](../../ahu/metrics.py) | 适用的帧数、相似度阈值、类别定义和指标 |
+| 用途 | 文件 |
+| --- | --- |
+| 帧主干与聚合 | [backbones.py](ahu/backbones.py)、[models.py](ahu/models.py) |
+| 训练、评估和断点续跑 | [engine.py](ahu/engine.py)、[train.py](train.py)、[evaluate.py](evaluate.py) |
+| 分组去重与帧相似度 | [metadata.py](ahu/metadata.py)、[redundancy.py](ahu/redundancy.py) |
+| 人工重复与自然帧对照 | [robustness.py](ahu/robustness.py)、[natural.py](ahu/natural.py)、[metrics.py](ahu/metrics.py) |
+
+代码、配置、测试和依赖清单已整体移入本目录，运行命令时以本目录为工作目录。接入新数据前需要适配类别、样本标识和划分。
+
+本地 AHU 数据位于 `dataset/AHU-2025/`，相关索引和旧运行辅助文件位于 `artifacts/`，旧报告位于 `reports/`。这些本地资料集中在本归档目录，Git 继续忽略原数据和运行产物。

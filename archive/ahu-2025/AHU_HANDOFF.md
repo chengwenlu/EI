@@ -1,5 +1,7 @@
 # AHU 会议论文项目交接
 
+**项目已于 2026-12-24 00:43（UTC+8）结束，V3 队列已停止。** 最终尝试概述和结果见 [归档入口](README.md)。下文保留此前的交接记录。
+
 最新训练进度核查至 **2026-12-23 16:16（UTC+8）**；当晚新增的 WHBUS 下载记录见下文。新会话先读本文件，优先看“现在的阶段与下一步”，需要核对数字或修改代码时再打开对应文件。本文件是带时间的交接快照；读取后先核对服务器实时状态。
 
 **当前摘要：V3 已在服务器启动，30 项训练完成 15 项，第 16 项正在运行，配套评估完成 6/12 项。当前 SSH 入口为 `yizheng@5.tcp.cpolar.cn:10073`。下一步是检查现有串行队列并汇总结果。**
@@ -64,7 +66,7 @@ V3 使用 Maxsoft 的逐类最大值前向，在软反向中加入停止梯度�
 
 用户要求将 WHBUS 获取到 `/mnt/nas/yizheng/ljj/EI/dataset/WHBUS/`，同时获取 MICCAI-BUV 到相邻的 `dataset/MICCAI-BUV/`。原来的本地脚本 `artifacts/download_miccai_buv.py` 只支持 MICCAI-BUV；当晚 20:53 检查时，服务器上两个数据集目录都不存在。最初只启动了 WHBUS；23:38 核查时 WHBUS 约 49.5%，MICCAI-BUV 尚无目录，用户随后要求补齐。
 
-新增 [download_whbus.py](download_whbus.py)，官方来源为 [SAG-Net](https://github.com/imzhangyd/SAG-Net)。它获取 `buvimgs.zip`（2,210,177,000 字节）、`tsm_train.txt` 和 `tsm_val.txt`，支持续传、互斥锁、范围校验与完整 ZIP CRC 校验，完成后保留原始文件，不自动解压。两个清单已落到服务器并校验通过，分别包含 147 与 37 行。
+新增 [download_whbus.py](../../download_whbus.py)，官方来源为 [SAG-Net](https://github.com/imzhangyd/SAG-Net)。它获取 `buvimgs.zip`（2,210,177,000 字节）、`tsm_train.txt` 和 `tsm_val.txt`，支持续传、互斥锁、范围校验与完整 ZIP CRC 校验，完成后保留原始文件，不自动解压。两个清单已落到服务器并校验通过，分别包含 147 与 37 行。
 
 最初服务器直连 Google Drive 超时，曾使用本机隐藏后台进程运行 `python -u download_whbus.py --via-ssh`。21:34 已验证用户开启的反向 HTTP 代理可用：服务器 `127.0.0.1:1080` 转发到本机 `127.0.0.1:7890`，WHBUS 和 MICCAI-BUV 压缩包的探测均成功。通过 Git 推送及服务器 `git pull --ff-only` 已部署版本 `8646ab6`；服务器 Python 3.8.20 下七项下载测试通过。
 
@@ -74,9 +76,9 @@ V3 使用 Maxsoft 的逐类最大值前向，在软反向中加入停止梯度�
 
 传输使用 `.part` 文件，断线时保留已有内容；恢复代理后可续传。恢复前先读取服务器启动记录、进程命令行、状态更新时间及文件大小，避免重复启动。旧本机中转记录在 `artifacts/whbus_download_runtime/launcher.json`，已标记 `stopped_for_server_proxy`，不能再将其中的旧 PID 当作当前下载进程。本机辅助进程与连接配置都在忽略目录，操作时按已有本地文件使用。初次 SFTP 共用通道等待问题已修复，备用中转命令仍可用。
 
-WHBUS 后续还需要解压、核对患者分组与标签、适配二分类任务和评估；尚未用它训练，不能将 AHU 指标直接作为 WHBUS 结果。[下载说明](docs/dataset_downloads.md)
+WHBUS 后续还需要解压、核对患者分组与标签、适配二分类任务和评估；尚未用它训练，不能将 AHU 指标直接作为 WHBUS 结果。[下载说明](../../research/breast-ultrasound/downloads.md)
 
-**MICCAI-BUV 当前并行下载：** 标准脚本为 [download_miccai_buv.py](download_miccai_buv.py)，版本 `02ab2c8` 已推送并通过 Git 离线包在服务器快进拉取（GitHub 在线拉取超时）。23:44 的等待任务 `630468` 已停止；23:56 去掉 `--after-status` 后启动的服务器进程 `632251` 因反代新 TLS 连接失败退出，Python 与 curl 的对照均失败，本机访问同一官方文件正常。
+**MICCAI-BUV 当前并行下载：** 标准脚本为 [download_miccai_buv.py](../../download_miccai_buv.py)，版本 `02ab2c8` 已推送并通过 Git 离线包在服务器快进拉取（GitHub 在线拉取超时）。23:44 的等待任务 `630468` 已停止；23:56 去掉 `--after-status` 后启动的服务器进程 `632251` 因反代新 TLS 连接失败退出，Python 与 curl 的对照均失败，本机访问同一官方文件正常。
 
 2026-12-24 00:05 改由本机隐藏后台进程 **`24432`** 运行 `python -u artifacts/relay_miccai_buv.py`，直接将官方原始文件通过 SSH 流式传入服务器，不在本地保存整份数据。00:08 状态为 `downloading`，实际已有 10,485,792 字节（0.25%）；7z 起始头签名与 CRC、头部声明的总大小已提前核对通过，完整文件校验仍需下载结束后执行。此时 WHBUS 为 1,205,497,175 字节（54.54%），服务器进程 `631122` 正常，两者互不等待。本机启动记录为 `artifacts/miccai_buv_download_runtime/relay_launcher.json`，其中包含 stdout/stderr 日志路径。服务器启动记录仍为 `artifacts/miccai_buv_download_runtime/launcher.json`，明确记录 `mode: parallel`、`transport: ssh_relay`、`pid_scope: local`。**该记录中的 PID 属于本机，不能用服务器 `/proc/<pid>` 判断此控制器是否存活。** 应在本机核对 `relay_miccai_buv.py` 命令行，并结合服务器状态更新时间与 `.part` 文件增长。服务器旧 `launcher.pid` 已移除，当前控制器号写在 `controller_local.pid`；原等待记录保留在 `launcher_serial.json`。
 

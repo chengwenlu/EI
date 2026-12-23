@@ -1,6 +1,6 @@
 # 乳腺超声视频数据下载
 
-服务器数据根目录为 `/mnt/nas/yizheng/ljj/EI/dataset/`。数据获取和模型适配分别进行，当前下载不会修改 AHU 训练任务。
+服务器数据根目录为 `/mnt/nas/yizheng/ljj/EI/dataset/`。两套数据各用自己的状态和断点文件记录进度。
 
 ## MICCAI-BUV（当前并行下载）
 
@@ -84,4 +84,4 @@ python download_whbus.py --probe
 python download_whbus.py --verify-only
 ```
 
-进度写入目标目录的 `download_status.json`，只有三个文件通过验证才记录 `completed`，其中 `extracted: false` 表示尚未解压。当前获取 WHBUS 不代表已经用它训练或已决定替换 AHU，后续应先核对标签、患者分组和类别分布，再适配分类与重复帧评估。
+进度写入目标目录的 `download_status.json`，只有三个文件通过验证才记录 `completed`，其中 `extracted: false` 表示尚未解压。训练接入前先核对标签、患者分组和类别分布，再适配分类与重复帧评估。
