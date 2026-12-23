@@ -2,19 +2,27 @@
 
 服务器数据根目录为 `/mnt/nas/yizheng/ljj/EI/dataset/`。数据获取和模型适配分别进行，当前下载不会修改 AHU 训练任务。
 
-## MICCAI-BUV 与串行接续
+## MICCAI-BUV（当前并行下载）
 
 本地旧脚本为 `artifacts/download_miccai_buv.py`，只下载 MICCAI 2022 BUV 的 7z 压缩包，目标目录是 `dataset/MICCAI-BUV/`。现已将可部署版本保存为项目根目录的 `download_miccai_buv.py`，支持断点续传、互斥锁和等待上游数据校验完成后再启动。官方文件 `Miccai 2022 BUV Dataset.7z` 为 4,206,824,798 字节。
 
-2026-12-23 23:38 核对时，WHBUS 已下载约 49.5%，MICCAI-BUV 尚未启动。用户再次要求获取两份数据后，采用 WHBUS → MICCAI-BUV 的串行顺序。服务器上用以下参数运行 MICCAI-BUV 后台任务，即可等待 WHBUS 的完成状态：
+2026-12-23 23:38 核对时，WHBUS 已下载约 49.5%，MICCAI-BUV 尚未启动。最初配置为等待 WHBUS 完成；用户明确要求并行后，23:56 已移除等待条件。服务器可直接访问官方文件时，可运行以下独立命令：
 
 ```bash
 http_proxy=http://127.0.0.1:1080 https_proxy=http://127.0.0.1:1080 \
   /mnt/nas/yizheng/ljj/env/mvi/bin/python -u download_miccai_buv.py \
-  --after-status /mnt/nas/yizheng/ljj/EI/dataset/WHBUS/download_status.json
+  --output /mnt/nas/yizheng/ljj/EI/dataset/MICCAI-BUV
 ```
 
-MICCAI-BUV 的 `download_status.json` 在等待时为 `waiting_for_dependency`，WHBUS 若失败则记录 `blocked` 并等待上游恢复；只有 WHBUS 写入 `completed` 才开始传输 MICCAI-BUV。23:44 已启动等待任务，PID 为 `630468`；23:51 核查为 `waiting_for_dependency`，尚未传输数据。启动记录为 `artifacts/miccai_buv_download_runtime/launcher.json`。检查已有进程后再运行，避免重复启动。此时“已排队”不表示压缩包已开始传输。
+旧等待进程 `630468` 已停止。独立服务器进程 `632251` 通过反代建立新 TLS 连接时失败并退出，本机访问同一官方文件正常。因此当前使用本机工作区中的运行辅助脚本并行流式传入服务器：
+
+```powershell
+python -u artifacts/relay_miccai_buv.py
+```
+
+该辅助脚本位于本地忽略目录，复用已保存的 SSH 连接与主机密钥；源文件仍来自同一官方链接。2026-12-24 00:05 已在本机后台启动 PID `24432`，00:08 压缩包已实际写入约 10.5 MB（0.25%），7z 起始头校验通过。同期 WHBUS 为 54.54% 且仍在下载，证明两个任务已实际并行传输。文件只完整保存在服务器，没有 `--after-status` 条件。
+
+本机启动记录为 `artifacts/miccai_buv_download_runtime/relay_launcher.json`，含日志路径。服务器 `artifacts/miccai_buv_download_runtime/launcher.json` 标明 `mode: parallel`、`transport: ssh_relay`、`pid_scope: local`，其中 PID 属于本机，不能当作服务器进程号。状态仍为 `dataset/MICCAI-BUV/download_status.json`。检查实际文件增长、本机控制器和已有文件锁后再决定是否重启。标准脚本保留等待参数供其他运行方式使用，当前任务未启用。
 
 下载后校验文件大小与 7z 首尾头 CRC。若服务器有 `7z`、`7zz` 或 `7za`，进一步运行完整压缩包测试；否则状态中的 `verification: size_and_7z_headers` 只表示头部校验，不代表已做完整数据 CRC 测试。原始压缩包不会自动解压。
 

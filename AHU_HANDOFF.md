@@ -4,7 +4,7 @@
 
 **当前摘要：V3 已在服务器启动，30 项训练完成 15 项，第 16 项正在运行，配套评估完成 6/12 项。当前 SSH 入口为 `yizheng@5.tcp.cpolar.cn:10073`。下一步是检查现有串行队列并汇总结果。**
 
-**最新范围变更：用户于 2026-12-23 当晚重新要求获取 WHBUS，并在 23:38 之后确认 MICCAI-BUV 也需要下载。两个后台任务均已启动，按 WHBUS → MICCAI-BUV 串行获取。23:51 核查时 WHBUS 正在下载（51.09%），MICCAI-BUV 正在等待，尚未传输；二者尚未用于训练。AHU 训练进度仍以 16:16 的核查快照为准。**
+**用户最新要求：WHBUS 与 MICCAI-BUV 直接并行下载。已停止 MICCAI-BUV 等待任务，移除完成依赖。服务器新 TLS 连接失败后，2026-12-24 00:05 改为本机 SSH 流式传入 MICCAI-BUV。00:08 实测 WHBUS 为 54.54%，MICCAI-BUV 已写入约 10.5 MB（0.25%），两者状态均为 `downloading`。两份数据同时传输并保存在服务器各自目录，实际进度见各自 `download_status.json`，二者尚未用于训练。AHU 训练进度仍以 2026-12-23 16:16 的核查快照为准，训练队列配置未改动。**
 
 ## 论文目标
 
@@ -76,7 +76,11 @@ V3 使用 Maxsoft 的逐类最大值前向，在软反向中加入停止梯度�
 
 WHBUS 后续还需要解压、核对患者分组与标签、适配二分类任务和评估；尚未用它训练，不能将 AHU 指标直接作为 WHBUS 结果。[下载说明](docs/dataset_downloads.md)
 
-**MICCAI-BUV 串行接续：** 新增可通过 Git 部署的 [download_miccai_buv.py](download_miccai_buv.py)，版本 `02ab2c8` 已推送并通过 Git 离线包在服务器快进拉取（GitHub 在线拉取超时）。23:44 已启动后台任务 **`630468`**，命令增加 `--after-status /mnt/nas/yizheng/ljj/EI/dataset/WHBUS/download_status.json`，每 30 秒检查一次。23:51 核查为 `waiting_for_dependency`、依赖状态 `downloading`、已传输 0 字节。WHBUS 下载并完成 ZIP CRC 校验、状态为 `completed` 后才开始 MICCAI-BUV 传输。上游失败时为 `blocked` 并等待恢复，不能将排队报告成已经传输。该任务的服务器启动记录为 `artifacts/miccai_buv_download_runtime/launcher.json`，日志为 `reports/miccai_buv_after_whbus_20261223_234441.log`，自身状态在 `dataset/MICCAI-BUV/download_status.json`，代理仍为 `http://127.0.0.1:1080`。核对进度时同时读取两个目录的状态，并检查实际 PID 命令行。
+**MICCAI-BUV 当前并行下载：** 标准脚本为 [download_miccai_buv.py](download_miccai_buv.py)，版本 `02ab2c8` 已推送并通过 Git 离线包在服务器快进拉取（GitHub 在线拉取超时）。23:44 的等待任务 `630468` 已停止；23:56 去掉 `--after-status` 后启动的服务器进程 `632251` 因反代新 TLS 连接失败退出，Python 与 curl 的对照均失败，本机访问同一官方文件正常。
+
+2026-12-24 00:05 改由本机隐藏后台进程 **`24432`** 运行 `python -u artifacts/relay_miccai_buv.py`，直接将官方原始文件通过 SSH 流式传入服务器，不在本地保存整份数据。00:08 状态为 `downloading`，实际已有 10,485,792 字节（0.25%）；7z 起始头签名与 CRC、头部声明的总大小已提前核对通过，完整文件校验仍需下载结束后执行。此时 WHBUS 为 1,205,497,175 字节（54.54%），服务器进程 `631122` 正常，两者互不等待。本机启动记录为 `artifacts/miccai_buv_download_runtime/relay_launcher.json`，其中包含 stdout/stderr 日志路径。服务器启动记录仍为 `artifacts/miccai_buv_download_runtime/launcher.json`，明确记录 `mode: parallel`、`transport: ssh_relay`、`pid_scope: local`。**该记录中的 PID 属于本机，不能用服务器 `/proc/<pid>` 判断此控制器是否存活。** 应在本机核对 `relay_miccai_buv.py` 命令行，并结合服务器状态更新时间与 `.part` 文件增长。服务器旧 `launcher.pid` 已移除，当前控制器号写在 `controller_local.pid`；原等待记录保留在 `launcher_serial.json`。
+
+MICCAI-BUV 状态在 `dataset/MICCAI-BUV/download_status.json`，文件为 `Miccai 2022 BUV Dataset.7z.part`（完成后去掉 `.part`）。标准脚本仍保留可选等待参数供其他用途，当前运行不使用等待条件。继续检查时同时核对 WHBUS 的服务器进程 `631122`、MICCAI-BUV 的本机控制器及两份实际文件大小。本机需要保持运行和联网，代理 `7890` 继续开启。
 
 MICCAI-BUV 原始 7z 为 4,206,824,798 字节，下载后保留压缩包，校验文件大小及首尾头 CRC；若环境有 7z 工具则额外执行完整压缩包测试。只有头部校验时应如实报告验证范围。新接续功能已覆盖等待传输、等待校验、上游失败、已完成依赖和头 CRC 损坏的五项测试。
 
