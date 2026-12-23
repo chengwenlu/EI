@@ -14,7 +14,7 @@ http_proxy=http://127.0.0.1:1080 https_proxy=http://127.0.0.1:1080 \
   --after-status /mnt/nas/yizheng/ljj/EI/dataset/WHBUS/download_status.json
 ```
 
-MICCAI-BUV 的 `download_status.json` 在等待时为 `waiting_for_dependency`，WHBUS 若失败则记录 `blocked` 并等待上游恢复；只有 WHBUS 写入 `completed` 才开始传输 MICCAI-BUV。等待任务使用 `artifacts/miccai_buv_download_runtime/launcher.json` 保存启动记录。检查已有进程后再运行，避免重复启动。此时“已排队”不表示压缩包已开始传输。
+MICCAI-BUV 的 `download_status.json` 在等待时为 `waiting_for_dependency`，WHBUS 若失败则记录 `blocked` 并等待上游恢复；只有 WHBUS 写入 `completed` 才开始传输 MICCAI-BUV。23:44 已启动等待任务，PID 为 `630468`；23:51 核查为 `waiting_for_dependency`，尚未传输数据。启动记录为 `artifacts/miccai_buv_download_runtime/launcher.json`。检查已有进程后再运行，避免重复启动。此时“已排队”不表示压缩包已开始传输。
 
 下载后校验文件大小与 7z 首尾头 CRC。若服务器有 `7z`、`7zz` 或 `7za`，进一步运行完整压缩包测试；否则状态中的 `verification: size_and_7z_headers` 只表示头部校验，不代表已做完整数据 CRC 测试。原始压缩包不会自动解压。
 
@@ -55,7 +55,9 @@ http_proxy=http://127.0.0.1:1080 https_proxy=http://127.0.0.1:1080 \
 
 21:37 已停止本机原 WHBUS 中转进程，改由服务器后台进程从已有的 268,730,377 字节继续下载。21:39 核对时已增长到 282,361,865 字节（12.78%），进程和日志均正常。当前服务器启动记录为 `artifacts/whbus_download_runtime/launcher.json`，其中包含 PID、日志路径、代理和续传起点；进度仍写入 `dataset/WHBUS/download_status.json`。脚本中的 `transport: direct` 表示直接写服务器文件，代理路由由启动记录的 `transport: server_proxy` 标明。先检查现有进程与状态，再决定是否手动运行上述命令。
 
-服务器进程后台运行期间，**本机需要保持联网、本地代理开启，并保留 `ssh -N` 反向转发会话**。断开时保留 `.part` 文件，恢复代理后可续传。
+23:45 手工反向通道中断后，WHBUS 曾重试失败退出，已保留约 1.12 GB 的 `.part` 文件。23:48 使用本机后台辅助进程 `artifacts/ahu_reverse_proxy.py` 恢复了同一回环转发，记录在本机 `artifacts/ahu_proxy_runtime/launcher.json` 和 `state.json`；23:49 服务器从断点恢复 WHBUS，当前 PID 为 `631122`。23:51 核对时 WHBUS 为 51.09%，MICCAI-BUV 仍在等待。当前先核查已有通道，再决定是否需要手工重建 SSH 转发。
+
+服务器进程后台运行期间，**本机需要保持开机联网、本地 `7890` 代理和有效反向转发运行**。当前辅助进程在后台维护转发；采用手工方式时保留 `ssh -N` 会话。断开时保留 `.part` 文件，恢复代理后可续传。
 
 ### 本机 SSH 流式中转（备用方式）
 

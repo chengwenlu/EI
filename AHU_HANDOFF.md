@@ -4,7 +4,7 @@
 
 **当前摘要：V3 已在服务器启动，30 项训练完成 15 项，第 16 项正在运行，配套评估完成 6/12 项。当前 SSH 入口为 `yizheng@5.tcp.cpolar.cn:10073`。下一步是检查现有串行队列并汇总结果。**
 
-**最新范围变更：用户于 2026-12-23 当晚重新要求获取 WHBUS，并在 23:38 之后确认 MICCAI-BUV 也需要下载。按 WHBUS → MICCAI-BUV 串行获取，二者均通过服务器反向 HTTP 代理访问官方来源，尚未用于训练。AHU 训练进度仍以 16:16 的核查快照为准。**
+**最新范围变更：用户于 2026-12-23 当晚重新要求获取 WHBUS，并在 23:38 之后确认 MICCAI-BUV 也需要下载。两个后台任务均已启动，按 WHBUS → MICCAI-BUV 串行获取。23:51 核查时 WHBUS 正在下载（51.09%），MICCAI-BUV 正在等待，尚未传输；二者尚未用于训练。AHU 训练进度仍以 16:16 的核查快照为准。**
 
 ## 论文目标
 
@@ -68,13 +68,15 @@ V3 使用 Maxsoft 的逐类最大值前向，在软反向中加入停止梯度�
 
 最初服务器直连 Google Drive 超时，曾使用本机隐藏后台进程运行 `python -u download_whbus.py --via-ssh`。21:34 已验证用户开启的反向 HTTP 代理可用：服务器 `127.0.0.1:1080` 转发到本机 `127.0.0.1:7890`，WHBUS 和 MICCAI-BUV 压缩包的探测均成功。通过 Git 推送及服务器 `git pull --ff-only` 已部署版本 `8646ab6`；服务器 Python 3.8.20 下七项下载测试通过。
 
-**当前下载方式：21:37 已停止本机原中转进程，服务器后台启动 WHBUS 代理下载，从 268,730,377 字节继续。** 服务器下载进程 PID 为 `612019`，启动记录为 `artifacts/whbus_download_runtime/launcher.json`，日志为 `reports/whbus_download_proxy_20261223_213749.log`；PID 必须结合实际命令行检查，避免复用。21:39 核对时已增长到 282,361,865 字节（12.78%），进程存在、日志持续更新，状态为 `downloading`。进程设置自身的 `http_proxy` 和 `https_proxy` 为 `http://127.0.0.1:1080`，只下载 WHBUS，MICCAI-BUV 此次仅做连通性探测。服务器进度为 `dataset/WHBUS/download_status.json`，只有完成全部文件校验后才写入 `completed`。其中 `transport: direct` 表示直接写服务器文件，实际代理路由记录在启动文件中。
+**当前 WHBUS 任务：** 21:37 已停止本机原中转进程，改由服务器通过 HTTP 代理下载。23:45 反向通道断开后，原进程 `612019` 重试失败退出，已有 1,120,759,297 字节保留。23:49 恢复代理并从断点启动新进程 **`631122`**；23:51 核查时已增长至 1,129,147,905 字节（51.09%），状态为 `downloading`。服务器启动记录为 `artifacts/whbus_download_runtime/launcher.json`，新日志为 `reports/whbus_download_resumed_20261223_234921.log`；PID 必须结合实际命令行检查，避免复用。进程设置自身的 `http_proxy` 和 `https_proxy` 为 `http://127.0.0.1:1080`。状态文件为 `dataset/WHBUS/download_status.json`，只有完成全部文件校验后才写入 `completed`；失败或校验阶段的状态可能没有 `expected_bytes`，检查进度时应结合实际文件大小。其中 `transport: direct` 表示直接写服务器文件，实际代理路由记录在启动文件中。
 
-本机仍需保持联网、本地 7890 代理运行，并保留用户的 `ssh -N -R 1080:127.0.0.1:7890 -p 10073 ...` 会话。传输的图像部分使用 `.part` 文件，断线时保留已有内容；恢复代理后可续传。恢复前先读取服务器启动记录、进程命令行、状态更新时间及文件大小，避免重复启动。旧本机启动记录在 `artifacts/whbus_download_runtime/launcher.json`，已标记 `stopped_for_server_proxy`，不能再将其中的旧 PID 当作当前下载进程。初次 SFTP 共用通道等待问题已修复，备用中转命令仍可用。
+**当前反向通道：** 本机需要保持开机联网和本地 `7890` 代理运行。手工 SSH 转发中断后，23:48 已由本机隐藏后台辅助进程 `artifacts/ahu_reverse_proxy.py` 恢复并维护同一转发，PID 为 `28040`，本地记录为 `artifacts/ahu_proxy_runtime/launcher.json` 与 `state.json`。服务器仅监听回环地址 `127.0.0.1:1080`，已通过实际 Google Drive 范围读取验证。用户随后也表示重新连接了反代；23:51 检查时辅助进程仍记录 `listening`，两任务状态正常。确认现有监听者后再切换手工/辅助转发，避免同一端口重复绑定。
+
+传输使用 `.part` 文件，断线时保留已有内容；恢复代理后可续传。恢复前先读取服务器启动记录、进程命令行、状态更新时间及文件大小，避免重复启动。旧本机中转记录在 `artifacts/whbus_download_runtime/launcher.json`，已标记 `stopped_for_server_proxy`，不能再将其中的旧 PID 当作当前下载进程。本机辅助进程与连接配置都在忽略目录，操作时按已有本地文件使用。初次 SFTP 共用通道等待问题已修复，备用中转命令仍可用。
 
 WHBUS 后续还需要解压、核对患者分组与标签、适配二分类任务和评估；尚未用它训练，不能将 AHU 指标直接作为 WHBUS 结果。[下载说明](docs/dataset_downloads.md)
 
-**MICCAI-BUV 串行接续：** 新增可通过 Git 部署的 [download_miccai_buv.py](download_miccai_buv.py)。后台命令增加 `--after-status /mnt/nas/yizheng/ljj/EI/dataset/WHBUS/download_status.json`，每 30 秒检查一次，WHBUS 下载并完成 ZIP CRC 校验、状态为 `completed` 后才开始 MICCAI-BUV 传输。等待时 MICCAI-BUV 的状态为 `waiting_for_dependency`，上游失败时为 `blocked` 并等待恢复，不能将排队报告成已经传输。该任务的服务器启动记录使用 `artifacts/miccai_buv_download_runtime/launcher.json`，自身状态在 `dataset/MICCAI-BUV/download_status.json`，代理仍为 `http://127.0.0.1:1080`。核对进度时同时读取两个目录的状态，并检查实际 PID 命令行。
+**MICCAI-BUV 串行接续：** 新增可通过 Git 部署的 [download_miccai_buv.py](download_miccai_buv.py)，版本 `02ab2c8` 已推送并通过 Git 离线包在服务器快进拉取（GitHub 在线拉取超时）。23:44 已启动后台任务 **`630468`**，命令增加 `--after-status /mnt/nas/yizheng/ljj/EI/dataset/WHBUS/download_status.json`，每 30 秒检查一次。23:51 核查为 `waiting_for_dependency`、依赖状态 `downloading`、已传输 0 字节。WHBUS 下载并完成 ZIP CRC 校验、状态为 `completed` 后才开始 MICCAI-BUV 传输。上游失败时为 `blocked` 并等待恢复，不能将排队报告成已经传输。该任务的服务器启动记录为 `artifacts/miccai_buv_download_runtime/launcher.json`，日志为 `reports/miccai_buv_after_whbus_20261223_234441.log`，自身状态在 `dataset/MICCAI-BUV/download_status.json`，代理仍为 `http://127.0.0.1:1080`。核对进度时同时读取两个目录的状态，并检查实际 PID 命令行。
 
 MICCAI-BUV 原始 7z 为 4,206,824,798 字节，下载后保留压缩包，校验文件大小及首尾头 CRC；若环境有 7z 工具则额外执行完整压缩包测试。只有头部校验时应如实报告验证范围。新接续功能已覆盖等待传输、等待校验、上游失败、已完成依赖和头 CRC 损坏的五项测试。
 
