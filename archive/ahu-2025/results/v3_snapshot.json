@@ -1,0 +1,101 @@
+{
+  "checked_at": "2026-12-24T00:24:20+08:00",
+  "host": "A6000-2",
+  "server_output": "/mnt/nas/yizheng/ljj/EI/runs/ahu_v3",
+  "manifest_fingerprint": "174cb5e8b4f3a4acf18f4068a3c6537f11045ead17f7277e4ec0cc8d0ca8333c",
+  "natural_pairs_fingerprint": "c811ba0e7d94104c979a03b373f5ccbd39990dbebf6de6ec1335b7a2fd970c89",
+  "status_modified_at": "2026-12-23T23:51:38+08:00",
+  "result_modified_at": "2026-12-23T22:43:16+08:00",
+  "summary_modified_at": "2026-12-23T22:43:17+08:00",
+  "status_counts": {
+    "training": {
+      "total": 30,
+      "completed": 21,
+      "running": 1,
+      "pending": 8
+    },
+    "evaluations": {
+      "total": 12,
+      "completed": 8,
+      "pending": 4
+    }
+  },
+  "launcher": {
+    "live": true,
+    "pid": 451048
+  },
+  "active": [
+    {
+      "phase": "training",
+      "name": "resnet18/seed44/v1",
+      "log_modified": "2026-12-24T00:24:20+08:00",
+      "epoch": "24/50",
+      "batch": "21/162"
+    }
+  ],
+  "group_progress": {
+    "resnet18/seed42": {
+      "training": {
+        "completed": 5
+      },
+      "evaluations": {
+        "completed": 2
+      }
+    },
+    "mambaout_tiny/seed42": {
+      "training": {
+        "completed": 5
+      },
+      "evaluations": {
+        "completed": 2
+      }
+    },
+    "resnet18/seed43": {
+      "training": {
+        "completed": 5
+      },
+      "evaluations": {
+        "completed": 2
+      }
+    },
+    "mambaout_tiny/seed43": {
+      "training": {
+        "completed": 5
+      },
+      "evaluations": {
+        "completed": 2
+      }
+    },
+    "resnet18/seed44": {
+      "training": {
+        "completed": 1,
+        "running": 1,
+        "pending": 3
+      },
+      "evaluations": {
+        "pending": 2
+      }
+    },
+    "mambaout_tiny/seed44": {
+      "training": {
+        "pending": 5
+      },
+      "evaluations": {
+        "pending": 2
+      }
+    }
+  },
+  "summarized_reports": {
+    "resnet18/seed42/predictions": "evaluations/resnet18/seed42/predictions/attempt-001/summary.json",
+    "resnet18/seed42/natural": "evaluations/resnet18/seed42/natural/attempt-001/summary.json",
+    "mambaout_tiny/seed42/predictions": "evaluations/mambaout_tiny/seed42/predictions/attempt-001/summary.json",
+    "mambaout_tiny/seed42/natural": "evaluations/mambaout_tiny/seed42/natural/attempt-001/summary.json",
+    "resnet18/seed43/predictions": "evaluations/resnet18/seed43/predictions/attempt-001/summary.json",
+    "resnet18/seed43/natural": "evaluations/resnet18/seed43/natural/attempt-001/summary.json",
+    "mambaout_tiny/seed43/predictions": "evaluations/mambaout_tiny/seed43/predictions/attempt-001/summary.json",
+    "mambaout_tiny/seed43/natural": "evaluations/mambaout_tiny/seed43/natural/attempt-001/summary.json"
+  },
+  "rows": 140,
+  "results_csv_sha256": "150a5e8528c8482f285042a39c0a2f10a431fc34657adbe789f80c7533dae680",
+  "source_summary_json_sha256": "d53ceda72fdf509f331912b9fe8eab9a97db999184ae9f75c3a2b3ab8452ebc8"
+}

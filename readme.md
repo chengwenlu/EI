@@ -4,6 +4,11 @@
 
 训练、评估、数据准备和分析均通过独立命令启动。导入模块或执行 `--help` 不会训练模型。
 
+## 研究入口
+
+- [AHU-2025 实验归档](archive/ahu-2025/README.md) 收录 V1–V3 结论、主要结果表和可复用代码。
+- [乳腺超声视频研究](research/breast-ultrasound/README.md) 包含 MICCAI-BUV 与 WHBUS 的数据入口。
+
 ## 实验口径
 
 - 采用[官方 RViT 数据加载代码](https://github.com/Bean-Young/AHU-Database/blob/main/RViT-main/dataset/data_loader.py)的 13 类单标签规则。`1016_Inflammation,Injury` 的分类目标为 `Inflammation`，完整标签同时保存在索引中。
