@@ -4,7 +4,7 @@
 
 **当前摘要：V3 已在服务器启动，30 项训练完成 15 项，第 16 项正在运行，配套评估完成 6/12 项。当前 SSH 入口为 `yizheng@5.tcp.cpolar.cn:10073`。下一步是检查现有串行队列并汇总结果。**
 
-**最新范围变更：用户于 2026-12-23 当晚重新要求获取 WHBUS，作为后续超声视频分类候选数据。已新增下载脚本，21:37 已从本机 SSH 中转切换到服务器通过反向 HTTP 代理续传；WHBUS 尚未开始训练。AHU 训练进度仍以 16:16 的核查快照为准。**
+**最新范围变更：用户于 2026-12-23 当晚重新要求获取 WHBUS，并在 23:38 之后确认 MICCAI-BUV 也需要下载。按 WHBUS → MICCAI-BUV 串行获取，二者均通过服务器反向 HTTP 代理访问官方来源，尚未用于训练。AHU 训练进度仍以 16:16 的核查快照为准。**
 
 ## 论文目标
 
@@ -60,9 +60,9 @@ V3 使用 Maxsoft 的逐类最大值前向，在软反向中加入停止梯度�
 
 服务器使用 `mvi` 的 Python 3.8.20、PyTorch 2.4.1+cu118、torchvision 0.19.1。当前队列通过 `PYTHONPATH` 指向 `artifacts/ahu_multibackbone_runtime/timm-1.0.11-py3-none-any.whl`，复用 `artifacts/ahu_multibackbone_runtime/hf_cache` 并设置 `HF_HUB_OFFLINE=1`。接续时保留这套已验证的依赖路径与缓存；全局环境中的 timm 版本不同。启动器 PID 文件在 `artifacts/ahu_v3_runtime/launcher.pid`，GPU 自检记录在同目录 `gpu_preflight.json`。本轮只占用 GPU 0，每次运行一个训练或评估子进程。
 
-## 新增 WHBUS 下载（2026-12-23）
+## WHBUS 与 MICCAI-BUV 下载（2026-12-23）
 
-用户要求将 WHBUS 获取到 `/mnt/nas/yizheng/ljj/EI/dataset/WHBUS/`。原来的本地脚本 `artifacts/download_miccai_buv.py` 只支持 MICCAI-BUV；当晚 20:53 检查时，服务器上两个数据集目录都不存在。此次新增并运行的是 WHBUS 下载，MICCAI-BUV 尚未启动获取。
+用户要求将 WHBUS 获取到 `/mnt/nas/yizheng/ljj/EI/dataset/WHBUS/`，同时获取 MICCAI-BUV 到相邻的 `dataset/MICCAI-BUV/`。原来的本地脚本 `artifacts/download_miccai_buv.py` 只支持 MICCAI-BUV；当晚 20:53 检查时，服务器上两个数据集目录都不存在。最初只启动了 WHBUS；23:38 核查时 WHBUS 约 49.5%，MICCAI-BUV 尚无目录，用户随后要求补齐。
 
 新增 [download_whbus.py](download_whbus.py)，官方来源为 [SAG-Net](https://github.com/imzhangyd/SAG-Net)。它获取 `buvimgs.zip`（2,210,177,000 字节）、`tsm_train.txt` 和 `tsm_val.txt`，支持续传、互斥锁、范围校验与完整 ZIP CRC 校验，完成后保留原始文件，不自动解压。两个清单已落到服务器并校验通过，分别包含 147 与 37 行。
 
@@ -73,6 +73,10 @@ V3 使用 Maxsoft 的逐类最大值前向，在软反向中加入停止梯度�
 本机仍需保持联网、本地 7890 代理运行，并保留用户的 `ssh -N -R 1080:127.0.0.1:7890 -p 10073 ...` 会话。传输的图像部分使用 `.part` 文件，断线时保留已有内容；恢复代理后可续传。恢复前先读取服务器启动记录、进程命令行、状态更新时间及文件大小，避免重复启动。旧本机启动记录在 `artifacts/whbus_download_runtime/launcher.json`，已标记 `stopped_for_server_proxy`，不能再将其中的旧 PID 当作当前下载进程。初次 SFTP 共用通道等待问题已修复，备用中转命令仍可用。
 
 WHBUS 后续还需要解压、核对患者分组与标签、适配二分类任务和评估；尚未用它训练，不能将 AHU 指标直接作为 WHBUS 结果。[下载说明](docs/dataset_downloads.md)
+
+**MICCAI-BUV 串行接续：** 新增可通过 Git 部署的 [download_miccai_buv.py](download_miccai_buv.py)。后台命令增加 `--after-status /mnt/nas/yizheng/ljj/EI/dataset/WHBUS/download_status.json`，每 30 秒检查一次，WHBUS 下载并完成 ZIP CRC 校验、状态为 `completed` 后才开始 MICCAI-BUV 传输。等待时 MICCAI-BUV 的状态为 `waiting_for_dependency`，上游失败时为 `blocked` 并等待恢复，不能将排队报告成已经传输。该任务的服务器启动记录使用 `artifacts/miccai_buv_download_runtime/launcher.json`，自身状态在 `dataset/MICCAI-BUV/download_status.json`，代理仍为 `http://127.0.0.1:1080`。核对进度时同时读取两个目录的状态，并检查实际 PID 命令行。
+
+MICCAI-BUV 原始 7z 为 4,206,824,798 字节，下载后保留压缩包，校验文件大小及首尾头 CRC；若环境有 7z 工具则额外执行完整压缩包测试。只有头部校验时应如实报告验证范围。新接续功能已覆盖等待传输、等待校验、上游失败、已完成依赖和头 CRC 损坏的五项测试。
 
 ## 按需查看的文件
 

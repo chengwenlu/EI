@@ -2,9 +2,21 @@
 
 服务器数据根目录为 `/mnt/nas/yizheng/ljj/EI/dataset/`。数据获取和模型适配分别进行，当前下载不会修改 AHU 训练任务。
 
-## 已有 MICCAI-BUV 脚本
+## MICCAI-BUV 与串行接续
 
-本地旧脚本为 `artifacts/download_miccai_buv.py`，只下载 MICCAI 2022 BUV 的 7z 压缩包，目标目录是 `dataset/MICCAI-BUV/`。脚本位于本地忽略目录；存在脚本不代表服务器已下载数据。2026-12-23 20:53（UTC+8）检查时，服务器上尚不存在 MICCAI-BUV 和 WHBUS 两个目录。
+本地旧脚本为 `artifacts/download_miccai_buv.py`，只下载 MICCAI 2022 BUV 的 7z 压缩包，目标目录是 `dataset/MICCAI-BUV/`。现已将可部署版本保存为项目根目录的 `download_miccai_buv.py`，支持断点续传、互斥锁和等待上游数据校验完成后再启动。官方文件 `Miccai 2022 BUV Dataset.7z` 为 4,206,824,798 字节。
+
+2026-12-23 23:38 核对时，WHBUS 已下载约 49.5%，MICCAI-BUV 尚未启动。用户再次要求获取两份数据后，采用 WHBUS → MICCAI-BUV 的串行顺序。服务器上用以下参数运行 MICCAI-BUV 后台任务，即可等待 WHBUS 的完成状态：
+
+```bash
+http_proxy=http://127.0.0.1:1080 https_proxy=http://127.0.0.1:1080 \
+  /mnt/nas/yizheng/ljj/env/mvi/bin/python -u download_miccai_buv.py \
+  --after-status /mnt/nas/yizheng/ljj/EI/dataset/WHBUS/download_status.json
+```
+
+MICCAI-BUV 的 `download_status.json` 在等待时为 `waiting_for_dependency`，WHBUS 若失败则记录 `blocked` 并等待上游恢复；只有 WHBUS 写入 `completed` 才开始传输 MICCAI-BUV。等待任务使用 `artifacts/miccai_buv_download_runtime/launcher.json` 保存启动记录。检查已有进程后再运行，避免重复启动。此时“已排队”不表示压缩包已开始传输。
+
+下载后校验文件大小与 7z 首尾头 CRC。若服务器有 `7z`、`7zz` 或 `7za`，进一步运行完整压缩包测试；否则状态中的 `verification: size_and_7z_headers` 只表示头部校验，不代表已做完整数据 CRC 测试。原始压缩包不会自动解压。
 
 MICCAI-BUV 的发布入口为 [CVA-Net 官方仓库](https://github.com/jhl-Det/CVA-Net)。后续用于分类时需要处理作者 README 中的重复视频和标签勘误。
 
