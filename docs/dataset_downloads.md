@@ -1,6 +1,6 @@
 # 乳腺超声视频数据下载
 
-服务器数据根目录为 `/mnt/nas/yizheng/ljj/EI/dataset/`。原始 AHU 实验继续运行，数据获取和模型适配分别进行。
+服务器数据根目录为 `/mnt/nas/yizheng/ljj/EI/dataset/`。数据获取和模型适配分别进行，当前下载不会修改 AHU 训练任务。
 
 ## 已有 MICCAI-BUV 脚本
 
@@ -26,7 +26,28 @@ MICCAI-BUV 的发布入口为 [CVA-Net 官方仓库](https://github.com/jhl-Det/
 python -u download_whbus.py
 ```
 
-2026-12-23 的检查发现服务器直连 Google Drive 超时、本机访问成功。可从本项目的 Windows 工作目录直接流式传至服务器，文件不在本地完整落盘：
+### 通过反向代理在服务器下载（当前方式）
+
+2026-12-23 21:34（UTC+8）已验证用户开启的反向转发可用：服务器的 `127.0.0.1:1080` 连接本机 HTTP 代理 `127.0.0.1:7890`，WHBUS 与 MICCAI-BUV 的官方压缩包均通过 32 字节范围和签名检查。反向转发命令在本机运行：
+
+```powershell
+ssh -N -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -R 1080:127.0.0.1:7890 -p 10073 yizheng@5.tcp.cpolar.cn
+```
+
+服务器下载进程只需设置自身的代理环境变量，无需更改训练环境或全局配置：
+
+```bash
+http_proxy=http://127.0.0.1:1080 https_proxy=http://127.0.0.1:1080 \
+  /mnt/nas/yizheng/ljj/env/mvi/bin/python -u download_whbus.py
+```
+
+21:37 已停止本机原 WHBUS 中转进程，改由服务器后台进程从已有的 268,730,377 字节继续下载。21:39 核对时已增长到 282,361,865 字节（12.78%），进程和日志均正常。当前服务器启动记录为 `artifacts/whbus_download_runtime/launcher.json`，其中包含 PID、日志路径、代理和续传起点；进度仍写入 `dataset/WHBUS/download_status.json`。脚本中的 `transport: direct` 表示直接写服务器文件，代理路由由启动记录的 `transport: server_proxy` 标明。先检查现有进程与状态，再决定是否手动运行上述命令。
+
+服务器进程后台运行期间，**本机需要保持联网、本地代理开启，并保留 `ssh -N` 反向转发会话**。断开时保留 `.part` 文件，恢复代理后可续传。
+
+### 本机 SSH 流式中转（备用方式）
+
+最初服务器直连 Google Drive 超时、本机访问成功时，使用以下方式从本项目的 Windows 工作目录直接流式传至服务器，文件不在本地完整落盘：
 
 ```powershell
 python -u download_whbus.py --via-ssh

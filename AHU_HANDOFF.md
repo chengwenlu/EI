@@ -4,7 +4,7 @@
 
 **当前摘要：V3 已在服务器启动，30 项训练完成 15 项，第 16 项正在运行，配套评估完成 6/12 项。当前 SSH 入口为 `yizheng@5.tcp.cpolar.cn:10073`。下一步是检查现有串行队列并汇总结果。**
 
-**最新范围变更：用户于 2026-12-23 当晚重新要求获取 WHBUS，作为后续超声视频分类候选数据。已新增下载脚本并启动 SSH 中转下载；AHU 队列继续运行，WHBUS 尚未开始训练。**
+**最新范围变更：用户于 2026-12-23 当晚重新要求获取 WHBUS，作为后续超声视频分类候选数据。已新增下载脚本，21:37 已从本机 SSH 中转切换到服务器通过反向 HTTP 代理续传；WHBUS 尚未开始训练。AHU 训练进度仍以 16:16 的核查快照为准。**
 
 ## 论文目标
 
@@ -66,9 +66,13 @@ V3 使用 Maxsoft 的逐类最大值前向，在软反向中加入停止梯度�
 
 新增 [download_whbus.py](download_whbus.py)，官方来源为 [SAG-Net](https://github.com/imzhangyd/SAG-Net)。它获取 `buvimgs.zip`（2,210,177,000 字节）、`tsm_train.txt` 和 `tsm_val.txt`，支持续传、互斥锁、范围校验与完整 ZIP CRC 校验，完成后保留原始文件，不自动解压。两个清单已落到服务器并校验通过，分别包含 147 与 37 行。
 
-服务器直连 Google Drive 超时，本机可访问，当前使用本机隐藏后台进程运行 `python -u download_whbus.py --via-ssh`，流式传入服务器，不在本地保留整份数据，不占 GPU。本机需保持运行及联网。后台进程及日志位置记录在本地忽略文件 `artifacts/whbus_download_runtime/launcher.json`；服务器进度为 `dataset/WHBUS/download_status.json`，只有完成全部文件校验后才写入 `completed`。检查本机进程时可能需要和启动时相同的工具权限；读取受限时，不能仅根据查询不到 PID 就判定下载已停止，应结合服务器状态时间和文件大小。
+最初服务器直连 Google Drive 超时，曾使用本机隐藏后台进程运行 `python -u download_whbus.py --via-ssh`。21:34 已验证用户开启的反向 HTTP 代理可用：服务器 `127.0.0.1:1080` 转发到本机 `127.0.0.1:7890`，WHBUS 和 MICCAI-BUV 压缩包的探测均成功。通过 Git 推送及服务器 `git pull --ff-only` 已部署版本 `8646ab6`；服务器 Python 3.8.20 下七项下载测试通过。
 
-传输的图像部分使用 `.part` 文件；重新执行同一命令可续传。读取已有启动记录并确认进程状态后再决定是否需要重启。初次 SFTP 传输的进度请求与数据写入共用通道造成等待，现已分离为两个通道并续传。21:03 再次核查时，压缩包已从 3.7 MB 增长至约 11 MB，进度日志持续更新，尚未下载完成。WHBUS 后续还需要解压、核对患者分组与标签、适配二分类任务和评估；尚未用它训练，不能将 AHU 指标直接作为 WHBUS 结果。[下载说明](docs/dataset_downloads.md)
+**当前下载方式：21:37 已停止本机原中转进程，服务器后台启动 WHBUS 代理下载，从 268,730,377 字节继续。** 服务器下载进程 PID 为 `612019`，启动记录为 `artifacts/whbus_download_runtime/launcher.json`，日志为 `reports/whbus_download_proxy_20261223_213749.log`；PID 必须结合实际命令行检查，避免复用。21:39 核对时已增长到 282,361,865 字节（12.78%），进程存在、日志持续更新，状态为 `downloading`。进程设置自身的 `http_proxy` 和 `https_proxy` 为 `http://127.0.0.1:1080`，只下载 WHBUS，MICCAI-BUV 此次仅做连通性探测。服务器进度为 `dataset/WHBUS/download_status.json`，只有完成全部文件校验后才写入 `completed`。其中 `transport: direct` 表示直接写服务器文件，实际代理路由记录在启动文件中。
+
+本机仍需保持联网、本地 7890 代理运行，并保留用户的 `ssh -N -R 1080:127.0.0.1:7890 -p 10073 ...` 会话。传输的图像部分使用 `.part` 文件，断线时保留已有内容；恢复代理后可续传。恢复前先读取服务器启动记录、进程命令行、状态更新时间及文件大小，避免重复启动。旧本机启动记录在 `artifacts/whbus_download_runtime/launcher.json`，已标记 `stopped_for_server_proxy`，不能再将其中的旧 PID 当作当前下载进程。初次 SFTP 共用通道等待问题已修复，备用中转命令仍可用。
+
+WHBUS 后续还需要解压、核对患者分组与标签、适配二分类任务和评估；尚未用它训练，不能将 AHU 指标直接作为 WHBUS 结果。[下载说明](docs/dataset_downloads.md)
 
 ## 按需查看的文件
 
