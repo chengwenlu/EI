@@ -2,7 +2,7 @@
 
 服务器数据位置为 `/mnt/nas/yizheng/ljj/EI/dataset/MICCAI-BUV/`，原始压缩包为 `Miccai 2022 BUV Dataset.7z`。现有下载方式记录为由本机通过 SSH 中转至服务器，进度和校验写在数据目录的 `download_status.json`。 [下载与校验记录](../downloads.md)
 
-可部署的下载入口见 [download_miccai_buv.py](../../../download_miccai_buv.py)。本机中转入口为 `artifacts/relay_miccai_buv.py`，运行记录保存在本地忽略目录。
+下载入口相对于本目录为 [../../download_miccai_buv.py](../../download_miccai_buv.py)，本机中转入口为 `../../artifacts/relay_miccai_buv.py`。
 
 ## 开始实验前
 

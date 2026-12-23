@@ -76,7 +76,7 @@ V3 使用 Maxsoft 的逐类最大值前向，在软反向中加入停止梯度�
 
 传输使用 `.part` 文件，断线时保留已有内容；恢复代理后可续传。恢复前先读取服务器启动记录、进程命令行、状态更新时间及文件大小，避免重复启动。旧本机中转记录在 `artifacts/whbus_download_runtime/launcher.json`，已标记 `stopped_for_server_proxy`，不能再将其中的旧 PID 当作当前下载进程。本机辅助进程与连接配置都在忽略目录，操作时按已有本地文件使用。初次 SFTP 共用通道等待问题已修复，备用中转命令仍可用。
 
-WHBUS 后续还需要解压、核对患者分组与标签、适配二分类任务和评估；尚未用它训练，不能将 AHU 指标直接作为 WHBUS 结果。[下载说明](../../research/breast-ultrasound/downloads.md)
+WHBUS 后续还需要解压、核对患者分组与标签、适配二分类任务和评估；尚未用它训练，不能将 AHU 指标直接作为 WHBUS 结果。[下载说明](../../breast-ultrasound/downloads.md)
 
 **MICCAI-BUV 当前并行下载：** 标准脚本为 [download_miccai_buv.py](../../download_miccai_buv.py)，版本 `02ab2c8` 已推送并通过 Git 离线包在服务器快进拉取（GitHub 在线拉取超时）。23:44 的等待任务 `630468` 已停止；23:56 去掉 `--after-status` 后启动的服务器进程 `632251` 因反代新 TLS 连接失败退出，Python 与 curl 的对照均失败，本机访问同一官方文件正常。
 
