@@ -1,0 +1,7 @@
+# Install the matching torch/torchvision CUDA builds for your machine.
+torch>=2.4,<3
+torchvision>=0.19,<1
+numpy>=1.24,<3
+Pillow>=10
+scikit-learn>=1.3
+tqdm>=4.66

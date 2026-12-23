@@ -10,3 +10,65 @@
 下载脚本相对于本目录分别是 [../download_miccai_buv.py](../download_miccai_buv.py) 和 [../download_whbus.py](../download_whbus.py)。下载进度位于各自服务器数据目录的 `download_status.json`。
 
 下载方式见 [下载与校验记录](downloads.md)，可复用代码见 [AHU 归档](../archive/ahu-2025/README.md#可复用代码)。
+
+## 数据加载与模型
+
+[dataset.py](dataset.py) 按官方训练、验证清单，以一个视频为一个样本，标签固定为 `benign=0`、`malignant=1`。MICCAI-BUV 使用 COCO JSON 中的帧路径确定视频归属，从 `rawframes/` 读取完整视频。WHBUS 使用 `tsm_train.txt` 和 `tsm_val.txt`，将清单里的作者绝对路径映射到实际解压位置。
+
+默认按时间顺序分段采样 16 帧。训练时在每段内随机取帧，验证时取段中间帧，短视频通过重复采样组成固定长度输入。帧转为 RGB 并完整缩放到 112×112，训练增强对整段视频使用相同的翻转、亮度和对比度参数。
+
+[models.py](models.py) 使用 torchvision 的 **3D ResNet-18（R3D-18）**，输入为 `[B,3,T,H,W]`，分类头输出两类分数。默认加载 Kinetics-400 预训练权重，归一化采用对应的均值和标准差。[Torchvision 模型说明](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.video.r3d_18.html)
+
+## 检查数据
+
+以下命令从项目根目录运行。数据解压后，先核对目录、帧数、标签和视频划分。
+
+```bash
+python breast-ultrasound/train.py --dataset miccai-buv --check-data
+python breast-ultrasound/train.py --dataset whbus --check-data
+```
+
+默认从项目根目录下的 `dataset/MICCAI-BUV/` 和 `dataset/WHBUS/` 读取。`--data-root` 可指定其他位置，`--frames-root` 可单独指定包含 `benign/`、`malignant/` 的帧目录。MICCAI-BUV 支持下载目录内嵌套一层或多层 `miccai_buv/`，自动定位成对的 `train.json`、`val.json`。两套具体格式见各自入口。
+
+## 训练
+
+先安装与服务器 CUDA 匹配的 PyTorch、torchvision，再安装其余依赖。
+
+```bash
+python -m pip install -r breast-ultrasound/requirements.txt
+python breast-ultrasound/train.py --dataset miccai-buv --device cuda:0
+python breast-ultrasound/train.py --dataset whbus --device cuda:0
+```
+
+每条训练命令独立运行。默认使用 50 轮、batch size 4、AdamW、学习率和权重衰减各 `1e-4`、余弦学习率衰减、seed 42。CUDA 训练启用 AMP，验证使用 FP32。通过验证 AUC 选模，再按 Macro-F1 和验证损失破同分。验证集只含一个类别时，AUC 保存为 `null`，选模继续比较 Macro-F1 和损失。
+
+首次使用预训练权重时，torchvision 会下载权重。已有官方 Kinetics-400 R3D-18 权重文件时可指定 `--weights-path /path/to/r3d_18.pth`，从头训练可指定 `--weights none`。
+
+## 输出与续训
+
+默认输出分别位于 `breast-ultrasound/runs/miccai-buv/r3d18_seed42/` 和 `breast-ultrasound/runs/whbus/r3d18_seed42/`，可通过 `--output` 指定目录。
+
+| 文件 | 内容 |
+| --- | --- |
+| `data.json`、`config.json` | 实际视频清单、类别、数据勘误及训练参数 |
+| `best.pt` | 最佳轮次的模型权重、指标和配置 |
+| `last.pt` | 已完成轮次、模型、优化器、调度器、随机状态及最佳结果，用于恢复训练 |
+| `history.csv` | 每轮训练和验证结果 |
+| `val_predictions.csv` | 最佳模型的逐视频验证预测和良恶性概率 |
+| `summary.json` | 完成状态、最佳轮次和验证指标 |
+
+分类指标包括 Accuracy、AUC、Macro-F1、Balanced Accuracy、Sensitivity、Specificity 和 2×2 混淆矩阵，恶性为阳性。验证集兼用于选模，结果按这一口径报告。
+
+在原命令上追加 `--resume` 即可从同一输出目录的 `last.pt` 恢复。总轮数、输入尺寸、采样帧数和训练超参数使用原设置，数据清单的指纹也会核对。
+
+```bash
+python breast-ultrasound/train.py --dataset whbus --device cuda:0 --resume
+```
+
+## 本地验证
+
+```bash
+python -m pytest -q breast-ultrasound/tests
+```
+
+测试覆盖作者路径映射、短视频采样、MICCAI-BUV 勘误、视频跨划分重复检查，以及合成数据上的真实 R3D-18 训练和断点恢复。
