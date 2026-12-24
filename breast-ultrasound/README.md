@@ -38,7 +38,7 @@ python breast-ultrasound/train.py --dataset whbus --check-data
 python -u breast-ultrasound/prepare_and_train.py --device cuda:0
 ```
 
-每套数据完成后会执行压缩包校验、分阶段解压、视频清单核对，以及全部视频采样张量的解码检查。通过后使用下文的默认配置启动训练。两个数据集并行下载，训练依次使用 GPU 0。
+每套数据完成后会执行压缩包校验、分阶段解压、视频清单核对、全部帧文件检查，以及全部视频采样张量的解码检查。通过后使用下文的默认配置启动训练。两个数据集并行下载，训练依次使用 GPU 0。
 
 运行记录位于 `breast-ultrasound/artifacts/prepare_and_train/<dataset>/`，其中 `status.json` 表示当前阶段，`data_audit.json` 保存实际数据清单，`training.log` 保存训练日志。缺少 7-Zip 时，MICCAI-BUV 解压使用项目运行目录内的 Linux 便携工具。[7-Zip 官方下载](https://www.7-zip.org/download.html)
 

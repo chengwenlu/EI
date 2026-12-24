@@ -66,6 +66,7 @@ def test_completed_archive_is_extracted_and_accepted_by_the_real_dataset(tmp_pat
     runtime.mkdir()
     validated = prepare.prepare_dataset("whbus", runtime / "status.json", workers=2, chunk_size=1024)
     assert validated["status"] == "ready" and validated["decoded_video_clips"] == 4
+    assert validated["verified_frame_files"] == 12
     assert validated["class_counts"] == {"train": {"benign": 1, "malignant": 1}, "val": {"benign": 1, "malignant": 1}}
     assert (root / "buvimgs/benign/benign_train/000000.png").is_file()
     saved = json.loads((root / "download_status.json").read_text())

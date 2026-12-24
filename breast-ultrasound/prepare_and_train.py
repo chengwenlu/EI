@@ -28,8 +28,9 @@ sys.path.insert(0, str(HERE))
 
 import download_miccai_buv as buv
 import download_whbus as whbus
-from dataset import DATASET_FOLDERS, load_datasets
+from dataset import DATASET_FOLDERS, frame_path, load_datasets
 from train import output_lock, write_json
+from PIL import Image
 
 
 RUNTIME = HERE / "artifacts" / "prepare_and_train"
@@ -202,6 +203,15 @@ def extract_dataset(name, root):
     return destination
 
 
+def verify_frame(path):
+    try:
+        with Image.open(path) as image:
+            image.verify()
+    except (OSError, ValueError, SyntaxError) as exc:
+        raise ValueError(f"Frame validation failed: {path}: {exc}") from exc
+    return 1
+
+
 def prepare_dataset(name, state_file, workers, chunk_size):
     root = PROJECT / "dataset" / DATASET_FOLDERS[name]
     with output_lock(root, ".download.lock"):
@@ -222,6 +232,12 @@ def prepare_dataset(name, state_file, workers, chunk_size):
     data_root = root if name == "whbus" else extracted
     frames_root = extracted if name == "whbus" else None
     train, val, audit = load_datasets(name, data_root, frames_root=frames_root)
+    write_json(state_file, {"dataset": name, "status": "checking_dataset", "updated_utc": timestamp(),
+                           "class_counts": audit["class_counts"]})
+    paths = (frame_path(dataset.frames_root, relative) for dataset in (train, val)
+             for record in dataset.records for relative in record.frames)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        verified_frames = sum(pool.map(verify_frame, paths))
     decoded = 0
     for dataset in (train, val):
         for index in range(len(dataset)):
@@ -232,6 +248,7 @@ def prepare_dataset(name, state_file, workers, chunk_size):
     write_json(state_file.parent / "data_audit.json", audit)
     validation = {"dataset": name, "status": "ready", "updated_utc": timestamp(),
                   "class_counts": audit["class_counts"], "decoded_video_clips": decoded,
+                  "verified_frame_files": verified_frames,
                   "tensor_shape": [3, 16, 112, 112], "fingerprint": audit["fingerprint"],
                   "data_root": str(data_root), "frames_root": str(frames_root) if frames_root else None}
     write_json(state_file, validation)
