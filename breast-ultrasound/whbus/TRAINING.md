@@ -1,0 +1,67 @@
+# WHBUS 固定训练协议：whbus_v1
+
+本协议仅用于 **WHBUS** 的后续 R3D-18 基线和模块比较。参数文件为 [configs/whbus_v1.json](../configs/whbus_v1.json)，训练入口会自动读取它。MICCAI-BUV 继续使用原有设置。
+
+制定依据是[第一版基线](results.md)：训练集只有 147 个视频，第 7 轮达到最佳验证 AUC，而第 50 轮训练准确率达到 98.64%、验证准确率降为 72.97%。新协议着重减缓预训练主干的更新、加强适度正则化，并明确停止与汇报规则。这是待完整训练验证的新协议，尚无提高 AUC 的实验结论。
+
+| 项目 | 固定设置 |
+| --- | --- |
+| 划分与标签 | 官方 147/37 训练/验证清单；良性 0、恶性 1 |
+| 输入 | 每视频 32 帧、RGB、112×112；Kinetics-400 均值与标准差 |
+| 时间采样 | 训练分段随机采样；验证每段取中间帧，单视频单 clip |
+| 初始化 | R3D-18 的官方 Kinetics-400 权重；全模型微调 |
+| 物理 batch size | 8，不使用梯度累积 |
+| 优化器 | AdamW，默认 β=(0.9, 0.999)、ε=1e-8 |
+| 峰值学习率 | 主干 `1e-5`；分类头 `1e-4` |
+| 学习率调度 | 前 5 轮线性预热：峰值的 10% → 100%；之后余弦下降，最终为峰值的 1% |
+| 权重衰减 | `0.01`；归一化参数与 bias 不衰减 |
+| Dropout | 池化后、分类头前，概率 0.3 |
+| 损失 | 训练交叉熵，label smoothing=0.05；验证使用无平滑交叉熵 |
+| 梯度裁剪 | 总 L2 范数上限 1.0，AMP 反缩放后裁剪 |
+| 训练预算 | 最多 60 轮；第 20 轮起允许早停 |
+| 早停 | 主指标连续 12 轮未超过历史值至少 0.001（AUC 0.1 个百分点）时停止 |
+| 最佳模型 | 最大验证 AUC；同分时依次比较 Macro-F1、较低验证损失 |
+| 精度 | CUDA 训练使用 FP16 AMP；验证使用 FP32 |
+| 分类决策 | 两类概率 argmax，相当于恶性概率 0.5 阈值；不在验证集另调阈值 |
+| 正式重复 | seeds **42、43、44**；报告三次结果的均值及样本标准差 |
+
+32 帧提高整段视频的时间采样密度，并不增加主干参数量；短于 32 帧的视频仍通过既有采样器重复取帧。batch size 从 4 增至 8，主干学习率从 `1e-4` 降为 `1e-5`，是针对小训练集的保守微调选择。具体数值是本项目的起始设置，并非论文已证实的 WHBUS 最优超参数。
+
+训练增强对**同一个 clip 的全部帧使用同一组参数**：水平翻转概率 0.5、旋转范围 ±10°、裁剪后保留 90%～100% 的图像面积、亮度和对比度系数均在 0.85～1.15 之间。验证没有随机空间增强。训练和验证的损失定义不同，分析过拟合时应同时检查验证 AUC 与其他指标。
+
+预热、label smoothing、归一化参数不做衰减及重复实验的原则参考 [PyTorch 官方训练方法说明](https://pytorch.org/blog/how-to-train-state-of-the-art-models-using-torchvision-latest-primitives/)。该资料研究的是 ImageNet，不能作为本协议在 WHBUS 上有效的实验依据。
+
+**后续比较规则**
+
+先按本协议重新训练普通 R3D-18，再比较新模块。基础模型和加模块模型使用相同清单、输入、预训练来源、优化器、训练预算、早停和三个 seeds，每个 seed 均从同一预训练来源独立开始。每次只汇报所选轮次的整组指标，不拼接各轮最高值，也不挑最高的 seed 报告。旧的 16 帧基线保留为历史记录。
+
+验证集兼用于选模，不能称为独立测试集。37 个验证视频中，改变一个视频的预测就影响约 2.70 个百分点的准确率；三次重复能反映随机训练波动，不能替代独立测试或患者层面的验证。暂时保留官方清单以便与文献对照。
+
+**运行与保存**
+
+从项目根目录执行，先查看完整生效配置，再检查数据或训练单个 seed：
+
+```bash
+python breast-ultrasound/train.py --dataset whbus --print-config
+python breast-ultrasound/train.py --dataset whbus --check-data
+python breast-ultrasound/train.py --dataset whbus --device cuda:0 --seed 42
+```
+
+正式比较依次执行三个 seeds，例如服务器上：
+
+```bash
+for seed in 42 43 44; do
+  /mnt/nas/yizheng/ljj/env/mvi/bin/python -u breast-ultrasound/train.py \
+    --dataset whbus --device cuda:0 --seed "$seed" || break
+done
+```
+
+新输出目录为 `breast-ultrasound/runs/whbus/whbus_v1/r3d18_seed<seed>/`。每次记录完整配置、协议名、相对固定协议的覆盖项、数据指纹、主干与分类头学习率、逐轮指标、最佳预测与检查点。`summary.json` 明确记录计划轮数、实际轮数及是否早停。
+
+断点续训从该输出目录读取原配置，不能在同一 run 中改变正则化、学习率、输入、早停或增强参数：
+
+```bash
+python breast-ultrasound/train.py --dataset whbus --device cuda:0 --seed 42 --resume
+```
+
+旧基线可通过 `--protocol legacy` 选择，或对旧输出目录直接使用 `--output ... --resume`。更改固定配置后必须给协议使用新版本名；CLI 临时覆盖仅供明确记录的独立试验，正式 `whbus_v1` 比较应保持 `protocol_overrides` 为空。

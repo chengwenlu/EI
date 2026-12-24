@@ -30,6 +30,7 @@ import download_miccai_buv as buv
 import download_whbus as whbus
 from dataset import DATASET_FOLDERS, frame_path, load_datasets
 from train import output_lock, write_json
+from training_config import default_output, training_defaults
 from PIL import Image
 
 
@@ -231,7 +232,10 @@ def prepare_dataset(name, state_file, workers, chunk_size):
     extracted = extract_dataset(name, root)
     data_root = root if name == "whbus" else extracted
     frames_root = extracted if name == "whbus" else None
-    train, val, audit = load_datasets(name, data_root, frames_root=frames_root)
+    settings = training_defaults(name)
+    train, val, audit = load_datasets(name, data_root, num_frames=settings["num_frames"],
+                                     image_size=settings["image_size"], seed=settings["seed"],
+                                     frames_root=frames_root, augmentation=settings["augmentation"])
     write_json(state_file, {"dataset": name, "status": "checking_dataset", "updated_utc": timestamp(),
                            "class_counts": audit["class_counts"]})
     paths = (frame_path(dataset.frames_root, relative) for dataset in (train, val)
@@ -242,14 +246,15 @@ def prepare_dataset(name, state_file, workers, chunk_size):
     for dataset in (train, val):
         for index in range(len(dataset)):
             sample = dataset[index]
-            if sample["video"].shape != (3, 16, 112, 112):
+            if sample["video"].shape != (3, settings["num_frames"], settings["image_size"], settings["image_size"]):
                 raise ValueError(f"Unexpected training tensor for {sample['sample_id']}")
             decoded += 1
     write_json(state_file.parent / "data_audit.json", audit)
     validation = {"dataset": name, "status": "ready", "updated_utc": timestamp(),
                   "class_counts": audit["class_counts"], "decoded_video_clips": decoded,
                   "verified_frame_files": verified_frames,
-                  "tensor_shape": [3, 16, 112, 112], "fingerprint": audit["fingerprint"],
+                  "tensor_shape": [3, settings["num_frames"], settings["image_size"], settings["image_size"]],
+                  "protocol": settings["protocol"], "fingerprint": audit["fingerprint"],
                   "data_root": str(data_root), "frames_root": str(frames_root) if frames_root else None}
     write_json(state_file, validation)
     saved = json.loads((root / "download_status.json").read_text())
@@ -268,7 +273,7 @@ def run_dataset(name, gpu_lock, device, workers, chunk_size):
         write_json(state_file, {"dataset": name, "status": "downloading", "pid": os.getpid(), "updated_utc": timestamp()})
         validation = prepare_dataset(name, state_file, workers, chunk_size)
         with gpu_lock:
-            output = HERE / "runs" / name / "r3d18_seed42"
+            output = default_output(name)
             args = [sys.executable, "-u", str(HERE / "train.py"), "--dataset", name,
                     "--data-root", validation["data_root"], "--device", device, "--output", str(output)]
             if validation["frames_root"]:

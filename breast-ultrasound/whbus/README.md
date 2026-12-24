@@ -4,6 +4,8 @@
 
 下载入口相对于本目录为 [../../download_whbus.py](../../download_whbus.py)。该入口包含 ZIP 校验及两个官方清单的格式校验。
 
+后续 WHBUS 实验固定使用 [whbus_v1 训练协议](TRAINING.md)及其[参数文件](../configs/whbus_v1.json)。新实验使用独立输出目录，旧结果继续保留。
+
 ## 解压后的格式
 
 压缩包内直接包含 `benign/`、`malignant/` 和六位数字 PNG 帧名。服务器实际将两个类别目录解压到 `buvimgs/` 子目录。加载器也支持类别目录直接位于 WHBUS 数据目录的布局。

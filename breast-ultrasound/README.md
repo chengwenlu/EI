@@ -15,7 +15,7 @@
 
 [dataset.py](dataset.py) 按官方训练、验证清单，以一个视频为一个样本，标签固定为 `benign=0`、`malignant=1`。MICCAI-BUV 使用 COCO JSON 中的帧路径确定视频归属，从 `rawframes/` 读取完整视频。WHBUS 使用 `tsm_train.txt` 和 `tsm_val.txt`，将清单里的作者绝对路径映射到实际解压位置。
 
-默认按时间顺序分段采样 16 帧。训练时在每段内随机取帧，验证时取段中间帧，短视频通过重复采样组成固定长度输入。帧转为 RGB 并完整缩放到 112×112，训练增强对整段视频使用相同的翻转、亮度和对比度参数。
+WHBUS 新实验使用 [whbus_v1 固定训练协议](whbus/TRAINING.md)，分段采样 32 帧；MICCAI-BUV 保持原来的 16 帧设置。训练时在每段内随机取帧，验证时取段中间帧，短视频通过重复采样组成固定长度输入。帧转为 RGB，模型输入为 112×112，训练增强在同一 clip 内保持一致。
 
 [models.py](models.py) 使用 torchvision 的 **3D ResNet-18（R3D-18）**，输入为 `[B,3,T,H,W]`，分类头输出两类分数。默认加载 Kinetics-400 预训练权重，归一化采用对应的均值和标准差。[Torchvision 模型说明](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.video.r3d_18.html)
 
@@ -52,13 +52,15 @@ python breast-ultrasound/train.py --dataset miccai-buv --device cuda:0
 python breast-ultrasound/train.py --dataset whbus --device cuda:0
 ```
 
-每条训练命令独立运行。默认使用 50 轮、batch size 4、AdamW、学习率和权重衰减各 `1e-4`、余弦学习率衰减、seed 42。CUDA 训练启用 AMP，验证使用 FP32。通过验证 AUC 选模，再按 Macro-F1 和验证损失破同分。验证集只含一个类别时，AUC 保存为 `null`，选模继续比较 Macro-F1 和损失。
+每条训练命令独立运行。WHBUS 自动使用 [configs/whbus_v1.json](configs/whbus_v1.json)：32 帧、batch size 8、主干/分类头学习率 `1e-5`/`1e-4`、5 轮预热与余弦衰减、适度正则化，最多 60 轮并支持早停。后续正式 WHBUS 比较固定使用 seeds 42、43、44，详细规则与命令见 [WHBUS 训练协议](whbus/TRAINING.md)。
+
+MICCAI-BUV 保持原有设置：50 轮、batch size 4、AdamW、学习率和权重衰减各 `1e-4`、余弦学习率衰减、seed 42。CUDA 训练启用 AMP，验证使用 FP32。通过验证 AUC 选模，再按 Macro-F1 和验证损失破同分。验证集只含一个类别时，AUC 保存为 `null`，选模继续比较 Macro-F1 和损失。
 
 首次使用预训练权重时，torchvision 会下载权重。已有官方 Kinetics-400 R3D-18 权重文件时可指定 `--weights-path /path/to/r3d_18.pth`，从头训练可指定 `--weights none`。
 
 ## 输出与续训
 
-默认输出分别位于 `breast-ultrasound/runs/miccai-buv/r3d18_seed42/` 和 `breast-ultrasound/runs/whbus/r3d18_seed42/`，可通过 `--output` 指定目录。
+默认输出分别位于 `breast-ultrasound/runs/miccai-buv/r3d18_seed42/` 和 `breast-ultrasound/runs/whbus/whbus_v1/r3d18_seed42/`，可通过 `--output` 指定目录。旧 WHBUS 基线仍位于 `breast-ultrasound/runs/whbus/r3d18_seed42/`。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -71,7 +73,7 @@ python breast-ultrasound/train.py --dataset whbus --device cuda:0
 
 分类指标包括 Accuracy、AUC、Macro-F1、Balanced Accuracy、Sensitivity、Specificity 和 2×2 混淆矩阵，恶性为阳性。验证集兼用于选模，结果按这一口径报告。
 
-在原命令上追加 `--resume` 即可从同一输出目录的 `last.pt` 恢复。总轮数、输入尺寸、采样帧数和训练超参数使用原设置，数据清单的指纹也会核对。
+在原命令上追加 `--resume` 即可从同一输出目录的 `last.pt` 恢复，设置自动从已有的 `config.json` 读取。总轮数、输入尺寸、采样帧数、增强、正则化与早停参数必须保持一致，数据清单的指纹也会核对。已因早停完成的 run 不会被继续训练。
 
 ```bash
 python breast-ultrasound/train.py --dataset whbus --device cuda:0 --resume

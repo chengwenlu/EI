@@ -7,6 +7,7 @@ from contextlib import contextmanager, nullcontext
 import csv
 import json
 import math
+import os
 from pathlib import Path
 import random
 import sys
@@ -21,6 +22,7 @@ from tqdm import tqdm
 
 from dataset import CLASSES, DATASET_FOLDERS, load_datasets
 from models import build_resnet3d
+from training_config import IMMUTABLE_SETTINGS, default_output, training_defaults
 
 
 HERE = Path(__file__).resolve().parent
@@ -111,10 +113,11 @@ def create_scaler(enabled):
     return torch.cuda.amp.GradScaler(enabled=enabled)
 
 
-def run_epoch(model, loader, device, optimizer=None, scaler=None, amp=True):
+def run_epoch(model, loader, device, optimizer=None, scaler=None, amp=True,
+              label_smoothing=0.0, gradient_clip_norm=0.0):
     training = optimizer is not None
     model.train(training)
-    loss_function = nn.CrossEntropyLoss()
+    loss_function = nn.CrossEntropyLoss(label_smoothing=label_smoothing if training else 0.0)
     total_loss, targets, probabilities, sample_ids = 0.0, [], [], []
     progress = tqdm(loader, desc="Train" if training else "Val", leave=False, disable=not sys.stderr.isatty())
     for batch in progress:
@@ -130,6 +133,9 @@ def run_epoch(model, loader, device, optimizer=None, scaler=None, amp=True):
                 raise RuntimeError("A non-finite loss was produced.")
             if training:
                 scaler.scale(loss).backward()
+                if gradient_clip_norm:
+                    scaler.unscale_(optimizer)
+                    nn.utils.clip_grad_norm_(model.parameters(), gradient_clip_norm)
                 scaler.step(optimizer)
                 scaler.update()
         total_loss += float(loss.detach()) * len(labels)
@@ -159,6 +165,60 @@ def selection_score(metrics, metric):
     return primary, metrics["macro_f1"], -metrics["loss"]
 
 
+def create_optimizer(model, config):
+    if config["backbone_lr_multiplier"] == 1 and not config["exclude_norm_bias_decay"]:
+        return torch.optim.AdamW(model.parameters(), lr=config["learning_rate"], weight_decay=config["weight_decay"])
+    if not hasattr(model, "fc"):
+        raise ValueError("The selected model must expose its classifier as .fc for grouped learning rates.")
+    classifier = {id(parameter) for parameter in model.fc.parameters()}
+    groups = {}
+    for name, parameter in model.named_parameters():
+        if not parameter.requires_grad:
+            continue
+        head = id(parameter) in classifier
+        decay = not config["exclude_norm_bias_decay"] or parameter.ndim > 1 and not name.endswith(".bias")
+        key = head, decay
+        if key not in groups:
+            groups[key] = {"params": [], "name": ("head" if head else "backbone") + ("_decay" if decay else "_no_decay"),
+                           "lr": config["learning_rate"] * (1.0 if head else config["backbone_lr_multiplier"]),
+                           "weight_decay": config["weight_decay"] if decay else 0.0}
+        groups[key]["params"].append(parameter)
+    return torch.optim.AdamW(list(groups.values()), lr=config["learning_rate"])
+
+
+def learning_rate_factor(epoch_index, config):
+    """LambdaLR uses a zero-based index; the final trained epoch reaches min_lr_factor."""
+    epoch = epoch_index + 1
+    warmup = config["warmup_epochs"]
+    if epoch <= warmup:
+        fraction = (epoch - 1) / (warmup - 1) if warmup > 1 else 1.0
+        return config["warmup_start_factor"] + (1 - config["warmup_start_factor"]) * fraction
+    progress = min(1.0, max(0.0, (epoch - warmup) / max(1, config["epochs"] - warmup)))
+    return config["min_lr_factor"] + (1 - config["min_lr_factor"]) * (1 + math.cos(math.pi * progress)) / 2
+
+
+def create_scheduler(optimizer, config):
+    if config["protocol"] == "legacy" and config["warmup_epochs"] == 0 and config["min_lr_factor"] == 0:
+        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config["epochs"])
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lambda epoch: learning_rate_factor(epoch, config))
+
+
+def update_stopping(previous, metrics, epoch, config):
+    """Patience follows primary metric improvements, independently of checkpoint tie breaks."""
+    result = dict(previous or {"best_value": None, "bad_epochs": 0})
+    value = metrics[config["selection_metric"]]
+    if value is None:
+        value = metrics["macro_f1"]
+    if result["best_value"] is None or value > result["best_value"] + config["early_stopping_min_delta"]:
+        result.update(best_value=value, bad_epochs=0)
+    else:
+        result["bad_epochs"] += 1
+    result["stopped_early"] = bool(config["early_stopping_patience"] and epoch >= config["min_epochs"]
+                                   and result["bad_epochs"] >= config["early_stopping_patience"]
+                                   and epoch < config["epochs"])
+    return result
+
+
 def restore_random_state(state):
     random.setstate(state["python"])
     np.random.set_state(state["numpy"])
@@ -168,13 +228,16 @@ def restore_random_state(state):
 
 
 def save_derived_outputs(output, state, status):
-    best = {"format_version": 1, "classes": list(CLASSES), "config": state["config"],
+    best = {"format_version": 2, "classes": list(CLASSES), "config": state["config"],
             "data_fingerprint": state["data_fingerprint"], "epoch": state["best_epoch"],
             "metrics": state["best_metrics"], "model": state["best_model"]}
     save_checkpoint(output / "best.pt", best)
     write_csv(output / "history.csv", state["history"])
     write_csv(output / "val_predictions.csv", state["best_predictions"])
+    stopped_early = state.get("early_stopping", {}).get("stopped_early", False)
     write_json(output / "summary.json", {"status": status, "completed_epochs": state["epoch"],
+               "planned_epochs": state["config"]["epochs"], "stopped_early": stopped_early,
+               "stop_reason": "early_stopping" if stopped_early else "max_epochs" if status == "completed" else None,
                "best_epoch": state["best_epoch"], "selection_metric": state["config"]["selection_metric"],
                "best_validation": state["best_metrics"], "classes": list(CLASSES),
                "data_fingerprint": state["data_fingerprint"], "config": state["config"]})
@@ -187,13 +250,13 @@ def train(config, train_data, val_data, audit, resume=False):
         checkpoint = None
         if resume:
             checkpoint = torch.load(output / "last.pt", map_location="cpu", weights_only=False)
-            if checkpoint.get("format_version") != 1 or checkpoint.get("classes") != list(CLASSES):
+            if checkpoint.get("format_version") not in (1, 2) or checkpoint.get("classes") != list(CLASSES):
                 raise ValueError("Unsupported checkpoint format or class order.")
             if checkpoint["data_fingerprint"] != audit["fingerprint"]:
                 raise ValueError("The videos, frame lists, labels or splits differ from the saved run.")
-            immutable = ("dataset", "num_frames", "image_size", "seed", "batch_size", "epochs",
-                         "learning_rate", "weight_decay", "selection_metric", "amp")
-            changed = [key for key in immutable if config[key] != checkpoint["config"][key]]
+            saved_config = training_defaults(checkpoint["config"]["dataset"], checkpoint["config"].get("protocol", "legacy"))
+            saved_config.update(checkpoint["config"])
+            changed = [key for key in ("dataset",) + IMMUTABLE_SETTINGS if config[key] != saved_config[key]]
             if changed:
                 raise ValueError(f"Resume requires the saved training settings: {changed}")
             config["weights"] = checkpoint["config"]["weights"]
@@ -202,11 +265,13 @@ def train(config, train_data, val_data, audit, resume=False):
             raise FileExistsError(f"Training outputs exist in {output}. Use the same settings with --resume.")
         write_json(output / "config.json", config)
         write_json(output / "data.json", audit)
+        if config["dataset"] == "whbus":
+            os.environ.setdefault("TORCH_HOME", str(HERE / "artifacts" / "torch"))
         seed_everything(config["seed"])
         model = build_resnet3d("none" if checkpoint else config["weights"],
-                               None if checkpoint else config["weights_path"]).to(device)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=config["learning_rate"], weight_decay=config["weight_decay"])
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config["epochs"])
+                               None if checkpoint else config["weights_path"], dropout=config["dropout"]).to(device)
+        optimizer = create_optimizer(model, config)
+        scheduler = create_scheduler(optimizer, config)
         scaler = create_scaler(config["amp"] and device.type == "cuda")
         history, best_score, best_epoch, best_model, best_metrics, best_predictions = [], None, 0, None, None, None
         start_epoch = 1
@@ -224,29 +289,40 @@ def train(config, train_data, val_data, audit, resume=False):
             checkpoint["config"] = config
             save_derived_outputs(output, checkpoint, "running")
         state = checkpoint
+        stopping = checkpoint.get("early_stopping") if checkpoint else None
+        if stopping and stopping.get("stopped_early"):
+            save_derived_outputs(output, checkpoint, "completed")
+            print(f"Training already completed by early stopping at epoch {checkpoint['epoch']}.", flush=True)
+            return
         try:
             for epoch in range(start_epoch, config["epochs"] + 1):
                 started = time.monotonic()
                 learning_rate = optimizer.param_groups[0]["lr"]
                 train_metrics, _ = run_epoch(model, make_loader(train_data, config, True, epoch), device,
-                                              optimizer, scaler, config["amp"])
+                                              optimizer, scaler, config["amp"],
+                                              label_smoothing=config["label_smoothing"],
+                                              gradient_clip_norm=config["gradient_clip_norm"])
                 val_metrics, predictions = run_epoch(model, make_loader(val_data, config, False, epoch), device)
                 score = selection_score(val_metrics, config["selection_metric"])
                 if best_score is None or score > tuple(best_score):
                     best_score, best_epoch, best_metrics, best_predictions = score, epoch, val_metrics, predictions
                     best_model = {name: value.detach().cpu().clone() for name, value in model.state_dict().items()}
+                stopping = update_stopping(stopping, val_metrics, epoch, config)
+                head_rate = next((group["lr"] for group in optimizer.param_groups if group.get("name", "").startswith("head")), learning_rate)
                 scheduler.step()
                 history.append({"epoch": epoch, "learning_rate": learning_rate,
+                                "head_learning_rate": head_rate,
                                 "train_loss": train_metrics["loss"], "train_accuracy": train_metrics["accuracy"],
                                 **{f"val_{key}": val_metrics[key] for key in
                                    ("loss", "accuracy", "auc", "macro_f1", "balanced_accuracy", "sensitivity", "specificity")},
                                 "seconds": time.monotonic() - started})
-                state = {"format_version": 1, "classes": list(CLASSES), "config": config,
+                state = {"format_version": 2, "classes": list(CLASSES), "config": config,
                          "data_fingerprint": audit["fingerprint"], "epoch": epoch,
                          "model": model.state_dict(), "optimizer": optimizer.state_dict(),
                          "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(),
                          "history": history, "best_score": best_score, "best_epoch": best_epoch,
                          "best_model": best_model, "best_metrics": best_metrics, "best_predictions": best_predictions,
+                         "early_stopping": stopping,
                          "rng": {"python": random.getstate(), "numpy": np.random.get_state(),
                                  "torch": torch.get_rng_state(),
                                  "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []}}
@@ -257,6 +333,9 @@ def train(config, train_data, val_data, audit, resume=False):
                 print(f"Epoch {epoch}/{config['epochs']}  train_loss={train_metrics['loss']:.4f}  "
                       f"val_loss={val_metrics['loss']:.4f}  accuracy={val_metrics['accuracy']:.4f}  "
                       f"AUC={auc_text}  macro_F1={val_metrics['macro_f1']:.4f}", flush=True)
+                if stopping["stopped_early"]:
+                    print(f"Early stopping after {stopping['bad_epochs']} epochs without sufficient primary-metric improvement.", flush=True)
+                    break
         except KeyboardInterrupt:
             if (output / "last.pt").is_file():
                 committed = torch.load(output / "last.pt", map_location="cpu", weights_only=False)
@@ -270,53 +349,102 @@ def train(config, train_data, val_data, audit, resume=False):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, choices=tuple(DATASET_FOLDERS))
+    parser.add_argument("--protocol", choices=("legacy", "whbus_v1"),
+                        help="New WHBUS runs default to whbus_v1; MICCAI-BUV retains legacy settings")
     parser.add_argument("--data-root", type=Path, help="Extracted dataset or download directory")
     parser.add_argument("--frames-root", type=Path, help="Override the directory containing benign/ and malignant/")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--num-frames", type=int, default=16)
-    parser.add_argument("--image-size", type=int, default=112)
-    parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--epochs", type=int, default=50)
-    parser.add_argument("--num-workers", type=int, default=4)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--learning-rate", type=float, default=1e-4)
-    parser.add_argument("--weight-decay", type=float, default=1e-4)
-    parser.add_argument("--weights", choices=("kinetics400", "none"), default="kinetics400")
+    integer_settings = ("num_frames", "image_size", "batch_size", "epochs", "num_workers", "seed",
+                        "warmup_epochs", "early_stopping_patience", "min_epochs")
+    float_settings = ("learning_rate", "weight_decay", "backbone_lr_multiplier", "dropout", "label_smoothing",
+                      "gradient_clip_norm", "warmup_start_factor", "min_lr_factor", "early_stopping_min_delta")
+    for name in integer_settings:
+        parser.add_argument("--" + name.replace("_", "-"), type=int)
+    for name in float_settings:
+        parser.add_argument("--" + name.replace("_", "-"), type=float)
+    parser.add_argument("--weights", choices=("kinetics400", "none"))
     parser.add_argument("--weights-path", type=Path, help="Local torchvision Kinetics-400 R3D-18 state dict")
     parser.add_argument("--device", default="auto", help="auto, cpu or cuda:N")
     parser.add_argument("--no-amp", action="store_true")
-    parser.add_argument("--selection-metric", choices=("auc", "macro_f1", "accuracy"), default="auc")
+    parser.add_argument("--selection-metric", choices=("auc", "macro_f1", "accuracy"))
+    decay = parser.add_mutually_exclusive_group()
+    decay.add_argument("--exclude-norm-bias-decay", dest="exclude_norm_bias_decay", action="store_true", default=None)
+    decay.add_argument("--decay-norm-bias", dest="exclude_norm_bias_decay", action="store_false")
     parser.add_argument("--resume", action="store_true", help="Continue output/last.pt with the same training settings")
     parser.add_argument("--check-data", action="store_true", help="Validate extracted files and print split counts")
+    parser.add_argument("--print-config", action="store_true", help="Print resolved settings without opening data or building a model")
     args = parser.parse_args(argv)
-    positive = (args.num_frames, args.image_size, args.batch_size, args.epochs)
-    if min(positive) < 1 or args.num_workers < 0:
+    if args.protocol == "whbus_v1" and args.dataset != "whbus":
+        parser.error("whbus_v1 is exclusively for WHBUS.")
+    saved = {}
+    output = args.output
+    if args.resume:
+        output = output or default_output(args.dataset, args.seed if args.seed is not None else 42, args.protocol)
+        saved_path = output / "config.json"
+        if not saved_path.is_file() and args.output is None and args.protocol is None:
+            historical = default_output(args.dataset, args.seed if args.seed is not None else 42, "legacy")
+            if (historical / "config.json").is_file():
+                output, saved_path = historical, historical / "config.json"
+        try:
+            saved = json.loads(saved_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            parser.error(f"Cannot read resume configuration: {exc}")
+        if saved.get("dataset") != args.dataset:
+            parser.error("The resumed dataset must match config.json.")
+    protocol = args.protocol or (saved.get("protocol", "legacy") if saved else None)
+    try:
+        config = training_defaults(args.dataset, protocol)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    config.update(saved)
+    if args.protocol is not None:
+        config["protocol"] = args.protocol
+    for name in integer_settings + float_settings + ("weights", "selection_metric", "exclude_norm_bias_decay"):
+        value = getattr(args, name)
+        if value is not None:
+            config[name] = value
+    positive = tuple(config[key] for key in ("num_frames", "image_size", "batch_size", "epochs"))
+    if min(positive) < 1 or config["num_workers"] < 0:
         parser.error("Frame count, image size, batch size and epochs must be positive; workers must be nonnegative.")
-    if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
-        parser.error("Learning rate must be finite and positive.")
-    if not math.isfinite(args.weight_decay) or args.weight_decay < 0:
-        parser.error("Weight decay must be finite and nonnegative.")
-    config = vars(args).copy()
-    config.pop("no_amp")
-    config.pop("resume")
-    config.pop("check_data")
-    config["amp"] = not args.no_amp
-    config["data_root"] = str((args.data_root or PROJECT_ROOT / "dataset" / DATASET_FOLDERS[args.dataset]).resolve())
-    config["frames_root"] = str(args.frames_root.resolve()) if args.frames_root else None
-    config["weights_path"] = str(args.weights_path.resolve()) if args.weights_path else None
-    config["output"] = str((args.output or HERE / "runs" / args.dataset / f"r3d18_seed{args.seed}").resolve())
+    if any(not math.isfinite(config[key]) for key in float_settings):
+        parser.error("All numerical training settings must be finite.")
+    if config["learning_rate"] <= 0 or config["backbone_lr_multiplier"] <= 0:
+        parser.error("Learning rates must be positive.")
+    if any(config[key] < 0 for key in ("weight_decay", "gradient_clip_norm", "early_stopping_min_delta")):
+        parser.error("Weight decay, gradient clipping and early stopping delta must be nonnegative.")
+    if not 0 <= config["dropout"] < 1 or not 0 <= config["label_smoothing"] < 1:
+        parser.error("Dropout and label smoothing must be in [0, 1).")
+    if not 0 < config["warmup_start_factor"] <= 1 or not 0 <= config["min_lr_factor"] <= 1:
+        parser.error("Warm-up start factor must be in (0, 1]; minimum LR factor must be in [0, 1].")
+    if (not 0 <= config["warmup_epochs"] < config["epochs"] or not 0 <= config["min_epochs"] <= config["epochs"]
+            or config["early_stopping_patience"] < 0):
+        parser.error("Warm-up must be shorter than training; min epochs must fit the budget; patience must be nonnegative.")
+    config["dataset"] = args.dataset
+    config["amp"] = False if args.no_amp else saved.get("amp", True)
+    config["data_root"] = str(Path(args.data_root or saved.get("data_root") or PROJECT_ROOT / "dataset" / DATASET_FOLDERS[args.dataset]).resolve())
+    for key in ("frames_root", "weights_path"):
+        value = getattr(args, key) or saved.get(key)
+        config[key] = str(Path(value).resolve()) if value else None
+    config["output"] = str((output or default_output(args.dataset, config["seed"], config["protocol"])).resolve())
     config["device"] = ("cuda:0" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
     device = torch.device(config["device"])
     if device.type not in ("cpu", "cuda") or device.type == "cuda" and not torch.cuda.is_available():
         parser.error("Choose an available CPU or CUDA device.")
+    reference = training_defaults(args.dataset, config["protocol"])
+    config["protocol_overrides"] = [key for key in reference if key not in ("num_workers", "seed", "comparison_seeds")
+                                    and config[key] != reference[key]]
     return parser, args, config
 
 
 def main(argv=None):
     parser, args, config = parse_args(argv)
+    if args.print_config:
+        print(json.dumps(config, indent=2, ensure_ascii=False), flush=True)
+        return
     try:
         train_data, val_data, audit = load_datasets(config["dataset"], config["data_root"], config["num_frames"],
-                                                   config["image_size"], config["seed"], config["frames_root"])
+                                                   config["image_size"], config["seed"], config["frames_root"], config["augmentation"])
+        print(json.dumps({"protocol": config["protocol"], "protocol_overrides": config["protocol_overrides"]}), flush=True)
         print(json.dumps({key: audit[key] for key in ("dataset", "root", "classes", "class_counts", "corrections")},
                          ensure_ascii=False), flush=True)
         if not args.check_data:

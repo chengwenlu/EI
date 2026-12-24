@@ -15,6 +15,8 @@ from PIL import Image, ImageEnhance, ImageOps
 from torch.utils.data import Dataset
 from torchvision.transforms.functional import pil_to_tensor
 
+from training_config import LEGACY_AUGMENTATION
+
 
 CLASSES = ("benign", "malignant")
 DATASET_FOLDERS = {"miccai-buv": "MICCAI-BUV", "whbus": "WHBUS"}
@@ -165,7 +167,8 @@ def sample_indices(length, num_frames, rng=None):
 class BreastVideoDataset(Dataset):
     """One ordered RGB clip [C,T,H,W] and one binary target per video."""
 
-    def __init__(self, frames_root, records, num_frames=16, image_size=112, training=False, seed=42):
+    def __init__(self, frames_root, records, num_frames=16, image_size=112, training=False, seed=42,
+                 augmentation=None):
         if num_frames < 1 or image_size < 1 or not records:
             raise ValueError("Each split must contain videos; num_frames and image_size must be positive.")
         self.frames_root = Path(frames_root).resolve()
@@ -175,6 +178,16 @@ class BreastVideoDataset(Dataset):
         self.training = training
         self.seed = seed
         self.epoch = 0
+        self.augmentation = dict(LEGACY_AUGMENTATION)
+        if augmentation is not None:
+            if set(augmentation) - set(self.augmentation):
+                raise ValueError("Unknown video augmentation setting.")
+            self.augmentation.update(augmentation)
+        aug = self.augmentation
+        if (not 0 <= aug["horizontal_flip"] <= 1 or not 0 <= aug["brightness"] < 1
+                or not 0 <= aug["contrast"] < 1 or not 0 <= aug["rotation_degrees"] <= 30
+                or not 0 < aug["crop_scale_min"] <= 1):
+            raise ValueError("Invalid video augmentation setting.")
         self.mean = torch.tensor(KINETICS_MEAN).view(3, 1, 1, 1)
         self.std = torch.tensor(KINETICS_STD).view(3, 1, 1, 1)
 
@@ -188,9 +201,17 @@ class BreastVideoDataset(Dataset):
         record = self.records[index]
         rng = random.Random(f"{self.seed}:{self.epoch}:{record.sample_id}")
         indices = sample_indices(len(record.frames), self.num_frames, rng if self.training else None)
-        flip = self.training and rng.random() < 0.5
-        brightness = rng.uniform(0.9, 1.1) if self.training else 1.0
-        contrast = rng.uniform(0.9, 1.1) if self.training else 1.0
+        aug = self.augmentation
+        flip = self.training and rng.random() < aug["horizontal_flip"]
+        brightness = rng.uniform(1 - aug["brightness"], 1 + aug["brightness"]) if self.training else 1.0
+        contrast = rng.uniform(1 - aug["contrast"], 1 + aug["contrast"]) if self.training else 1.0
+        angle = rng.uniform(-aug["rotation_degrees"], aug["rotation_degrees"]) if self.training and aug["rotation_degrees"] else 0.0
+        crop = None
+        if self.training and aug["crop_scale_min"] < 1:
+            side = max(1, round(self.image_size * rng.uniform(aug["crop_scale_min"], 1.0) ** 0.5))
+            left = rng.randrange(self.image_size - side + 1)
+            top = rng.randrange(self.image_size - side + 1)
+            crop = (left, top, left + side, top + side)
         frames = []
         for frame_index in indices:
             path = frame_path(self.frames_root, record.frames[frame_index])
@@ -198,6 +219,10 @@ class BreastVideoDataset(Dataset):
                 image = source.convert("RGB").resize((self.image_size, self.image_size), Image.Resampling.BILINEAR)
             if flip:
                 image = ImageOps.mirror(image)
+            if angle:
+                image = image.rotate(angle, resample=Image.Resampling.BILINEAR, fillcolor=0)
+            if crop is not None:
+                image = image.crop(crop).resize((self.image_size, self.image_size), Image.Resampling.BILINEAR)
             if self.training:
                 image = ImageEnhance.Brightness(image).enhance(brightness)
                 image = ImageEnhance.Contrast(image).enhance(contrast)
@@ -207,7 +232,7 @@ class BreastVideoDataset(Dataset):
         return {"video": video, "target": record.target, "sample_id": record.sample_id}
 
 
-def load_datasets(name, root, num_frames=16, image_size=112, seed=42, frames_root=None):
+def load_datasets(name, root, num_frames=16, image_size=112, seed=42, frames_root=None, augmentation=None):
     if name not in DATASET_FOLDERS:
         raise ValueError(f"Unsupported dataset: {name}")
     root = miccai_root(root) if name == "miccai-buv" else Path(root).resolve()
@@ -215,7 +240,8 @@ def load_datasets(name, root, num_frames=16, image_size=112, seed=42, frames_roo
     datasets, changes = {}, {}
     for split in ("train", "val"):
         frame_root, records, audit = read_split(root, split, frames_root)
-        datasets[split] = BreastVideoDataset(frame_root, records, num_frames, image_size, split == "train", seed)
+        datasets[split] = BreastVideoDataset(frame_root, records, num_frames, image_size, split == "train", seed,
+                                           augmentation if split == "train" else None)
         changes[split] = audit
     overlap = {row.sample_id for row in datasets["train"].records} & {row.sample_id for row in datasets["val"].records}
     if overlap:

@@ -1,4 +1,5 @@
 import csv
+from collections import OrderedDict
 import json
 from pathlib import Path
 import tempfile
@@ -12,12 +13,14 @@ from test_dataset import make_whbus
 
 
 def tiny_resnet_replacement(*args, **kwargs):
-    return nn.Sequential(nn.Conv3d(3, 4, 3, padding=1), nn.ReLU(), nn.AdaptiveAvgPool3d(1),
-                         nn.Flatten(), nn.Dropout(0.25), nn.Linear(4, 2))
+    return nn.Sequential(OrderedDict([
+        ("stem", nn.Conv3d(3, 4, 3, padding=1)), ("relu", nn.ReLU()),
+        ("pool", nn.AdaptiveAvgPool3d(1)), ("flatten", nn.Flatten()),
+        ("dropout", nn.Dropout(0.25)), ("fc", nn.Linear(4, 2))]))
 
 
 def arguments(root, output, epochs=2):
-    return ["--dataset", "whbus", "--data-root", str(root), "--output", str(output),
+    return ["--dataset", "whbus", "--protocol", "legacy", "--data-root", str(root), "--output", str(output),
             "--weights", "none", "--device", "cpu", "--num-workers", "0", "--epochs", str(epochs),
             "--batch-size", "2", "--num-frames", "4", "--image-size", "16"]
 
@@ -32,30 +35,32 @@ def test_data_check_avoids_model_initialization(tmp_path, monkeypatch):
     assert not output.exists()
 
 
-def test_interrupted_resume_matches_uninterrupted_training(tmp_path, monkeypatch):
+@pytest.mark.parametrize("protocol", ["legacy", "whbus_v1"])
+def test_interrupted_resume_matches_uninterrupted_training(tmp_path, monkeypatch, protocol):
     root = make_whbus(tmp_path / "WHBUS")
     monkeypatch.setattr(train, "build_resnet3d", tiny_resnet_replacement)
     full_output, resumed_output = tmp_path / "full", tmp_path / "resumed"
-    train.main(arguments(root, full_output))
+    extra = ["--protocol", "whbus_v1", "--warmup-epochs", "1", "--min-epochs", "0"] if protocol == "whbus_v1" else []
+    train.main(arguments(root, full_output) + extra)
     normal_epoch = train.run_epoch
     training_calls = 0
 
-    def interrupted_epoch(model, loader, device, optimizer=None, scaler=None, amp=True):
+    def interrupted_epoch(model, loader, device, optimizer=None, scaler=None, amp=True, **kwargs):
         nonlocal training_calls
         if optimizer is not None:
             training_calls += 1
             if training_calls == 2:
                 raise KeyboardInterrupt
-        return normal_epoch(model, loader, device, optimizer, scaler, amp)
+        return normal_epoch(model, loader, device, optimizer, scaler, amp, **kwargs)
 
     monkeypatch.setattr(train, "run_epoch", interrupted_epoch)
     with pytest.raises(SystemExit) as stopped:
-        train.main(arguments(root, resumed_output))
+        train.main(arguments(root, resumed_output) + extra)
     assert stopped.value.code == 130
     assert json.loads((resumed_output / "summary.json").read_text())["status"] == "interrupted"
     (resumed_output / "history.csv").write_text("uncommitted history\n", encoding="utf-8")
     monkeypatch.setattr(train, "run_epoch", normal_epoch)
-    train.main(arguments(root, resumed_output) + ["--resume"])
+    train.main(arguments(root, resumed_output) + extra + ["--resume"])
     full = torch.load(full_output / "last.pt", map_location="cpu", weights_only=False)
     resumed = torch.load(resumed_output / "last.pt", map_location="cpu", weights_only=False)
     assert resumed["epoch"] == 2
@@ -64,15 +69,17 @@ def test_interrupted_resume_matches_uninterrupted_training(tmp_path, monkeypatch
         assert [row["epoch"] for row in csv.DictReader(handle)] == ["1", "2"]
     assert json.loads((resumed_output / "summary.json").read_text())["status"] == "completed"
     with pytest.raises(SystemExit) as repeated:
-        train.main(arguments(root, resumed_output))
+        train.main(arguments(root, resumed_output) + extra)
     assert repeated.value.code == 1
 
 
-def test_real_r3d18_training_entrypoint_and_checkpoint(tmp_path):
+@pytest.mark.parametrize("protocol", ["legacy", "whbus_v1"])
+def test_real_r3d18_training_entrypoint_and_checkpoint(tmp_path, protocol):
     root = make_whbus(tmp_path / "WHBUS")
     with tempfile.TemporaryDirectory(prefix="buv-r3d-smoke-") as temporary:
         output = Path(temporary) / "run"
-        train.main(arguments(root, output, epochs=1))
+        extra = ["--protocol", "whbus_v1", "--warmup-epochs", "0", "--min-epochs", "0"] if protocol == "whbus_v1" else []
+        train.main(arguments(root, output, epochs=1) + extra)
         summary = json.loads((output / "summary.json").read_text())
         assert summary["status"] == "completed" and summary["completed_epochs"] == 1
         best = torch.load(output / "best.pt", map_location="cpu", weights_only=True)
@@ -80,7 +87,7 @@ def test_real_r3d18_training_entrypoint_and_checkpoint(tmp_path):
         assert best["model"]["fc.weight"].shape == (2, 512)
         assert (output / "last.pt").is_file() and (output / "val_predictions.csv").is_file()
         del best
-        train.main(arguments(root, output, epochs=1) + ["--resume"])
+        train.main(arguments(root, output, epochs=1) + extra + ["--resume"])
 
 
 def test_auc_missing_for_single_class_validation():
