@@ -65,3 +65,11 @@ python breast-ultrasound/train.py --dataset whbus --device cuda:0 --seed 42 --re
 ```
 
 旧基线可通过 `--protocol legacy` 选择，或对旧输出目录直接使用 `--output ... --resume`。更改固定配置后必须给协议使用新版本名；CLI 临时覆盖仅供明确记录的独立试验，正式 `whbus_v1` 比较应保持 `protocol_overrides` 为空。
+
+**2026-12-25 01:53（UTC+8）服务器启动记录**
+
+已启动 GPU 0 上的正式三 seed 串行实验，顺序为 `42 → 43 → 44`。三次使用提交 `007bb8677d68888cbe86a53d1fc53772b92053a8` 的同一份代码快照，均从官方 Kinetics-400 权重独立初始化。启动时 seed 42 的 `protocol_overrides` 为空，实际输入为 32 帧、112×112、batch size 8。
+
+服务器控制器 PID 为 `2277288`，首个训练 PID 为 `2277289`。运行目录相对于服务器项目根目录为 `breast-ultrasound/artifacts/whbus_v1_experiments/`：`launcher.json` 保存启动命令和代码来源，`status.json` 保存三个 seed 的运行状态，`seed42.log`、`seed43.log`、`seed44.log` 保存各自日志。代码快照位于该目录的 `code_20261224_175305/`。后台控制器与 SSH 会话分离；检查或恢复任务前，先核查状态、实际 PID 和输出目录的 `.run.lock`，避免重复开训。
+
+训练输出仍位于上文的 `runs/whbus/whbus_v1/r3d18_seed<seed>/`。全部完成后，控制器会在 `runs/whbus/whbus_v1/` 写入 `comparison_summary.json` 和 `comparison_metrics.csv`，保存逐 seed 的最佳验证结果、三次均值及样本标准差（ddof=1）。当前启动记录不表示完整训练已经完成。
