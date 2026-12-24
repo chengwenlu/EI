@@ -30,6 +30,18 @@ python breast-ultrasound/train.py --dataset whbus --check-data
 
 默认从项目根目录下的 `dataset/MICCAI-BUV/` 和 `dataset/WHBUS/` 读取。`--data-root` 可指定其他位置，`--frames-root` 可单独指定包含 `benign/`、`malignant/` 的帧目录。MICCAI-BUV 支持下载目录内嵌套一层或多层 `miccai_buv/`，自动定位成对的 `train.json`、`val.json`。两套具体格式见各自入口。
 
+## 下载后自动接续
+
+服务器上的 [prepare_and_train.py](prepare_and_train.py) 从原 `.part` 文件继续分段下载。每套数据使用 4 个并发请求，每段 4 MiB，按顺序写入完整前缀，连接中断时从已写入的位置重试。
+
+```bash
+python -u breast-ultrasound/prepare_and_train.py --device cuda:0
+```
+
+每套数据完成后会执行压缩包校验、分阶段解压、视频清单核对，以及全部视频采样张量的解码检查。通过后使用下文的默认配置启动训练。两个数据集并行下载，训练依次使用 GPU 0。
+
+运行记录位于 `breast-ultrasound/artifacts/prepare_and_train/<dataset>/`，其中 `status.json` 表示当前阶段，`data_audit.json` 保存实际数据清单，`training.log` 保存训练日志。缺少 7-Zip 时，MICCAI-BUV 解压使用项目运行目录内的 Linux 便携工具。[7-Zip 官方下载](https://www.7-zip.org/download.html)
+
 ## 训练
 
 先安装与服务器 CUDA 匹配的 PyTorch、torchvision，再安装其余依赖。

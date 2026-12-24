@@ -40,9 +40,9 @@ def save_checkpoint(path, value):
 
 
 @contextmanager
-def output_lock(output):
+def output_lock(output, lock_name=".run.lock"):
     output.mkdir(parents=True, exist_ok=True)
-    with (output / ".run.lock").open("a+b") as handle:
+    with (output / lock_name).open("a+b") as handle:
         try:
             if sys.platform == "win32":
                 import msvcrt
