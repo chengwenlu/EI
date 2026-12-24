@@ -32,7 +32,7 @@ python breast-ultrasound/train.py --dataset whbus --check-data
 
 ## 下载后自动接续
 
-服务器上的 [prepare_and_train.py](prepare_and_train.py) 从原 `.part` 文件继续分段下载。每套数据使用 4 个并发请求，每段 4 MiB，按顺序写入完整前缀，连接中断时从已写入的位置重试。
+服务器上的 [prepare_and_train.py](prepare_and_train.py) 从原 `.part` 文件继续分段下载。每套数据使用 2 个并发请求，每段 256 KiB，按顺序写入完整前缀，连接中断时从已写入的位置重试。`--download-workers` 和 `--chunk-kib` 可调整并发数与每段大小。
 
 ```bash
 python -u breast-ultrasound/prepare_and_train.py --device cuda:0

@@ -77,7 +77,7 @@ def report_download(root, name, status, **fields):
     print(json.dumps(value), flush=True)
 
 
-def download_file(root, name, spec, workers=4, chunk_size=4 * 1024 * 1024):
+def download_file(root, name, spec, workers=2, chunk_size=256 * 1024):
     final = root / spec["name"]
     if final.is_file():
         if final.stat().st_size != spec["size"]:
@@ -279,10 +279,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--datasets", nargs="+", choices=tuple(DATASET_FOLDERS), default=list(DATASET_FOLDERS))
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--download-workers", type=int, default=4)
-    parser.add_argument("--chunk-mib", type=int, default=4)
+    parser.add_argument("--download-workers", type=int, default=2)
+    parser.add_argument("--chunk-kib", type=int, default=256)
     args = parser.parse_args()
-    if args.download_workers < 1 or args.chunk_mib < 1 or len(set(args.datasets)) != len(args.datasets):
+    if args.download_workers < 1 or args.chunk_kib < 1 or len(set(args.datasets)) != len(args.datasets):
         parser.error("Download workers and chunk size must be positive; datasets must be unique.")
     import torch
 
@@ -290,7 +290,7 @@ def main():
     gpu_lock = threading.Lock()
     with output_lock(RUNTIME), ThreadPoolExecutor(max_workers=2) as pool:
         jobs = {name: pool.submit(run_dataset, name, gpu_lock, args.device, args.download_workers,
-                                 args.chunk_mib * 1024 * 1024) for name in args.datasets}
+                                 args.chunk_kib * 1024) for name in args.datasets}
         failures = []
         for name, job in jobs.items():
             try:
