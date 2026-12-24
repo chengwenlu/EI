@@ -1,19 +1,20 @@
 # WHBUS
 
-服务器数据位置为 `/mnt/nas/yizheng/ljj/EI/dataset/WHBUS/`。原始文件为 `buvimgs.zip`、`tsm_train.txt`、`tsm_val.txt`。现有下载方式记录为服务器通过反向代理续传，进度和校验写在数据目录的 `download_status.json`。 [下载与校验记录](../downloads.md)
+服务器数据位置为 `/mnt/nas/yizheng/ljj/EI/dataset/WHBUS/`。原始文件为 `buvimgs.zip`、`tsm_train.txt`、`tsm_val.txt`。数据已完整下载、校验并解压到 `buvimgs/`，R3D-18 基线已完成 50 轮训练，见 [实验结果与论文对比](results.md)。历史下载方式见 [下载与校验记录](../downloads.md)。
 
 下载入口相对于本目录为 [../../download_whbus.py](../../download_whbus.py)。该入口包含 ZIP 校验及两个官方清单的格式校验。
 
 ## 解压后的格式
 
-已从下载中的 ZIP 文件头核对，压缩包内直接包含 `benign/`、`malignant/` 和六位数字 PNG 帧名。可直接解压到 WHBUS 数据目录，或将两个类别目录放进 `buvimgs/` 子目录，两种布局均支持。
+压缩包内直接包含 `benign/`、`malignant/` 和六位数字 PNG 帧名。服务器实际将两个类别目录解压到 `buvimgs/` 子目录。加载器也支持类别目录直接位于 WHBUS 数据目录的布局。
 
 ```text
 WHBUS/
 ├── tsm_train.txt
 ├── tsm_val.txt
-├── benign/<video_id>/000000.png
-└── malignant/<video_id>/000000.png
+└── buvimgs/
+    ├── benign/<video_id>/000000.png
+    └── malignant/<video_id>/000000.png
 ```
 
 每行清单的格式为 `视频目录 帧数 标签`。加载器从作者绝对路径中的 `buvimgs/` 之后提取视频相对路径，并检查实际图片数量和清单帧数。当前原始清单包含 147 个训练视频、37 个验证视频，分别为良性 81/20 个、恶性 66/17 个。

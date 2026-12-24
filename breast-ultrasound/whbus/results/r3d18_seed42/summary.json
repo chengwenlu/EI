@@ -1,0 +1,50 @@
+{
+  "status": "completed",
+  "completed_epochs": 50,
+  "best_epoch": 7,
+  "selection_metric": "auc",
+  "best_validation": {
+    "loss": 0.5609179678800944,
+    "accuracy": 0.8108108108108109,
+    "auc": 0.8558823529411764,
+    "macro_f1": 0.8102564102564103,
+    "balanced_accuracy": 0.8117647058823529,
+    "sensitivity": 0.8235294117647058,
+    "specificity": 0.8,
+    "confusion_matrix": [
+      [
+        16,
+        4
+      ],
+      [
+        3,
+        14
+      ]
+    ],
+    "videos": 37
+  },
+  "classes": [
+    "benign",
+    "malignant"
+  ],
+  "data_fingerprint": "ddb54013b786468a983f885db77dc402981e808f90403e6e0b084ba528885c62",
+  "config": {
+    "dataset": "whbus",
+    "data_root": "/mnt/nas/yizheng/ljj/EI/dataset/WHBUS",
+    "frames_root": "/mnt/nas/yizheng/ljj/EI/dataset/WHBUS/buvimgs",
+    "output": "/mnt/nas/yizheng/ljj/EI/breast-ultrasound/runs/whbus/r3d18_seed42",
+    "num_frames": 16,
+    "image_size": 112,
+    "batch_size": 4,
+    "epochs": 50,
+    "num_workers": 4,
+    "seed": 42,
+    "learning_rate": 0.0001,
+    "weight_decay": 0.0001,
+    "weights": "kinetics400",
+    "weights_path": null,
+    "device": "cuda:0",
+    "selection_metric": "auc",
+    "amp": true
+  }
+}
