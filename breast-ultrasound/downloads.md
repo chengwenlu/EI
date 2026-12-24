@@ -2,6 +2,8 @@
 
 服务器数据根目录为 `/mnt/nas/yizheng/ljj/EI/dataset/`。两套数据各用自己的状态和断点文件记录进度。
 
+**2026-12-24 14:14（UTC+8）接续流程核查。** 两套数据此前均因连接中断退出，当前已由 `breast-ultrasound/prepare_and_train.py` 继续下载。WHBUS 为 64.57%，MICCAI-BUV 为 18.16%，两份 `.part` 文件持续增长。当前控制器 PID 为 `707127`，部署代码为 `9605612`，每套数据使用两个并发请求、每段 256 KiB。完成后分别执行完整性校验、解压、全量帧与视频输入检查，通过后按现有 R3D-18 默认配置依次在 GPU 0 训练。7-Zip 便携工具已放入项目运行目录，Kinetics-400 权重缓存也在提前准备。最新启动记录位于服务器 `breast-ultrasound/artifacts/prepare_and_train/launcher.json`，每套数据的阶段状态和训练日志位于同目录的 `<dataset>/status.json`、`<dataset>/training.log`。此前下文中的单独下载 PID 保留为历史记录，当前任务以这个接续目录为准。
+
 **2026-12-24 08:56（UTC+8）恢复核查。** 反向代理恢复后，两套下载已在服务器通过 `127.0.0.1:1080` 并行续传。WHBUS 从 1,395,621,290 字节继续，PID 为 `667965`；MICCAI-BUV 从 181,341,989 字节继续，PID 为 `667966`。核查时进度分别为 63.24% 和 4.34%，两者在 12 秒内均新增 1 MiB，下载锁及进程均正常。当前两项启动记录分别位于服务器 `artifacts/whbus_download_runtime/launcher.json`、`artifacts/miccai_buv_download_runtime/launcher.json`，`pid_scope` 均为 `server`，`transport` 均为 `server_proxy`。本机反向代理辅助进程为 `artifacts/ahu_reverse_proxy.py`，本地 `7890` 代理和反向通道持续运行时，服务器下载可以继续。
 
 ## MICCAI-BUV（当前并行下载）
