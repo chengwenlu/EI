@@ -2,6 +2,8 @@
 
 服务器数据根目录为 `/mnt/nas/yizheng/ljj/EI/dataset/`。两套数据各用自己的状态和断点文件记录进度。
 
+**2026-12-24 08:56（UTC+8）恢复核查。** 反向代理恢复后，两套下载已在服务器通过 `127.0.0.1:1080` 并行续传。WHBUS 从 1,395,621,290 字节继续，PID 为 `667965`；MICCAI-BUV 从 181,341,989 字节继续，PID 为 `667966`。核查时进度分别为 63.24% 和 4.34%，两者在 12 秒内均新增 1 MiB，下载锁及进程均正常。当前两项启动记录分别位于服务器 `artifacts/whbus_download_runtime/launcher.json`、`artifacts/miccai_buv_download_runtime/launcher.json`，`pid_scope` 均为 `server`，`transport` 均为 `server_proxy`。本机反向代理辅助进程为 `artifacts/ahu_reverse_proxy.py`，本地 `7890` 代理和反向通道持续运行时，服务器下载可以继续。
+
 ## MICCAI-BUV（当前并行下载）
 
 本地旧脚本为 `artifacts/download_miccai_buv.py`，只下载 MICCAI 2022 BUV 的 7z 压缩包，目标目录是 `dataset/MICCAI-BUV/`。现已将可部署版本保存为项目根目录的 `download_miccai_buv.py`，支持断点续传、互斥锁和等待上游数据校验完成后再启动。官方文件 `Miccai 2022 BUV Dataset.7z` 为 4,206,824,798 字节。
