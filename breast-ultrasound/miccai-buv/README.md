@@ -1,5 +1,7 @@
 # MICCAI-BUV
 
+主实验遵循 [官方划分与实验比较规则](../EXPERIMENT_PROTOCOL.md)：保留作者 JSON 的 train/val 归属，应用作者勘误后固定为 148/37。2026-12-25 已核对服务器 seed 42 的实验清单及准备流程清单，均逐项一致；后续 backbone 和模块对比继续使用这一划分，改变 seed 不重新分组。
+
 服务器项目根目录为 `/mnt/nas/yizheng/ljj/EI/`。本数据集的下载目录相对项目根目录为 `dataset/MICCAI-BUV/`，实际标注与帧文件位于 `dataset/MICCAI-BUV/extracted/`。原始压缩包为 `Miccai 2022 BUV Dataset.7z`，下载和解压已完成。进度与校验记录位于下载目录的 `download_status.json`。[下载与校验记录](../downloads.md)
 
 下载入口相对于本目录为 [../../download_miccai_buv.py](../../download_miccai_buv.py)，本机中转入口为 `../../artifacts/relay_miccai_buv.py`。

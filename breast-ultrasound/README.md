@@ -13,6 +13,8 @@
 
 ## 数据加载与模型
 
+主实验统一遵循 [官方划分与实验比较规则](EXPERIMENT_PROTOCOL.md)：WHBUS 为 147/37，MICCAI-BUV 应用作者勘误后为 148/37。所有 backbone 和模块对比保留作者的视频归属，seed 仅用于重复训练。2026-12-25 已逐项核对服务器现有 7 个 run，均符合发布清单，无须因划分问题重跑。
+
 [dataset.py](dataset.py) 按官方训练、验证清单，以一个视频为一个样本，标签固定为 `benign=0`、`malignant=1`。MICCAI-BUV 使用 COCO JSON 中的帧路径确定视频归属，从 `rawframes/` 读取完整视频。WHBUS 使用 `tsm_train.txt` 和 `tsm_val.txt`，将清单里的作者绝对路径映射到实际解压位置。
 
 WHBUS 新实验使用 [whbus_v1 固定训练协议](whbus/TRAINING.md)，分段采样 32 帧；MICCAI-BUV 保持原来的 16 帧设置。训练时在每段内随机取帧，验证时取段中间帧，短视频通过重复采样组成固定长度输入。帧转为 RGB，模型输入为 112×112，训练增强在同一 clip 内保持一致。
