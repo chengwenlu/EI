@@ -29,15 +29,20 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--runtime", type=Path)
+    parser.add_argument("--weights-manifest", type=Path)
+    parser.add_argument("--report", type=Path)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--backbones", nargs="+", choices=BACKBONES, default=list(BACKBONES))
     args = parser.parse_args(argv)
     project = args.project_root.resolve()
     runtime = args.runtime or project / "breast-ultrasound/artifacts/backbone_v1_queue"
     runtime.mkdir(parents=True, exist_ok=True)
-    weights = json.loads((runtime / "weights.json").read_text())
-    if weights["status"] != "ready":
-        raise ValueError("Official weights are not ready.")
+    weights = json.loads((args.weights_manifest or runtime / "weights.json").read_text())
+    if any(name not in weights["weights"] or not Path(weights["weights"][name]["path"]).is_file()
+           for name in args.backbones):
+        raise ValueError("The selected models' official weights are not ready.")
+    report_path = args.report or runtime / "preflight.json"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("TORCH_HOME", str(project / "breast-ultrasound/artifacts/torch"))
     torch.set_num_threads(4)
     device = torch.device(args.device)
@@ -86,13 +91,13 @@ def main(argv=None):
                                  "parameters": sum(parameter.numel() for parameter in model.parameters()),
                                  "peak_allocated_gib": torch.cuda.max_memory_allocated(device) / 2**30,
                                  "seconds": time.monotonic() - started})
-        write_json(runtime / "preflight.json", report)
+        write_json(report_path, report)
         print(json.dumps(report["checks"][-1]), flush=True)
         del model, optimizer, scaler, head, restored, buffer
         gc.collect()
         torch.cuda.empty_cache()
     report["status"] = "passed"
-    write_json(runtime / "preflight.json", report)
+    write_json(report_path, report)
 
 
 if __name__ == "__main__":

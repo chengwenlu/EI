@@ -48,11 +48,12 @@
 
 ```bash
 python breast-ultrasound/prepare_backbones.py
-python breast-ultrasound/preflight_backbones.py --device cuda:0
 python -u breast-ultrasound/run_backbone_queue.py --device cuda:0 --code-commit "$(git rev-parse HEAD)"
 ```
 
-检查很短：每个模型只跑一个 batch 的 WHBUS 训练和一个 batch 的 MICCAI-BUV 验证，检查完整输入尺寸、权重加载、梯度、显存及分类头保存读取。公共训练入口另以小型模型验证中断恢复，不做额外的调参训练。
+检查很短，在每个 backbone 首次进入队列时执行：只跑一个 batch 的 WHBUS 训练和一个 batch 的 MICCAI-BUV 验证，检查完整输入尺寸、权重加载、梯度、显存及分类头保存读取。通过后立即开始该模型的正式训练。公共训练入口另以小型模型验证中断恢复，不做额外的调参训练。
+
+权重也可以后台分批准备，使用 `--weights-manifest` 指定包含全部官方 URL、最终路径和已校验 SHA-256 的 `staging` 清单。队列在首次使用某个模型前等待其文件就绪，严格核对摘要，再做上述短检查；不会替换预训练来源。这样已就绪的模型可先训练，其他权重传输继续进行。某个权重等待超过两小时会暂停并报告错误。
 
 队列按 seed → backbone → 数据集排序：先在两个数据集完成 R3D-18 seed 42，再依次完成其余模型 seed 42，然后执行 43、44。各任务显式传递数据路径、backbone、协议和 seed。
 
@@ -71,7 +72,7 @@ python breast-ultrasound/train.py --dataset whbus --backbone mvit_v2_s --protoco
 | 文件 | 内容 |
 | --- | --- |
 | `weights.json` | 官方权重路径、URL、SHA-256 与准备状态 |
-| `preflight.json` | 六个模型的单 batch 检查、两套数据指纹和显存占用 |
+| `preflight.json`、`preflights/` | 逐模型的单 batch 检查、两套数据指纹和显存占用；全部检查结束前标记 partial |
 | `launcher.json` | 服务器启动命令、PID、代码提交与快照路径 |
 | `plan.json` | 全部任务、代码摘要、权重摘要及不可变计划身份 |
 | `status.json` | 当前任务/PID、完成数、各任务状态；失败时暂停队列 |

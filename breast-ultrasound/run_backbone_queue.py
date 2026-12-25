@@ -12,6 +12,7 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
+import time
 
 from backbone_specs import BACKBONES, OFFICIAL_FINGERPRINTS, backbone_spec
 from prepare_backbones import file_sha256
@@ -197,11 +198,11 @@ def main(argv=None):
         return 0
     manifest_path = args.weights_manifest or runtime / "weights.json"
     weights = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if weights["status"] != "ready":
-        parser.error("Prepare all official checkpoints before launching the serial queue.")
+    if weights["status"] not in ("ready", "staging"):
+        parser.error("Provide a ready/staging manifest with pinned identities for every planned checkpoint.")
     for name in args.backbones:
         entry = weights["weights"][name]
-        if entry["url"] != backbone_spec(name)["url"] or file_sha256(entry["path"]) != entry["sha256"]:
+        if entry["url"] != backbone_spec(name)["url"] or len(entry["sha256"]) != 64:
             parser.error(f"Pretrained checkpoint identity changed: {name}")
     code_hashes = {path.relative_to(HERE).as_posix(): file_sha256(path)
                    for path in sorted(HERE.glob("*.py")) + sorted((HERE / "configs").glob("*.json"))}
@@ -217,6 +218,10 @@ def main(argv=None):
         status = {"status": "running", "pid": os.getpid(), "started_utc": utc_now(),
                   "plan_identity": plan["identity"], "planned_runs": len(jobs), "completed_runs": 0,
                   "current": None, "jobs": []}
+        env = dict(os.environ, PYTHONUNBUFFERED="1", OMP_NUM_THREADS="4", MKL_NUM_THREADS="4",
+                   TORCH_HOME=str(project / "breast-ultrasound/artifacts/torch"))
+        options = {"pass_fds": (lock.fileno(),)} if sys.platform != "win32" else {}
+        verified_models = set()
         for job in jobs:
             summary = checked_summary(job)
             if summary and summary["status"] == "completed":
@@ -224,6 +229,48 @@ def main(argv=None):
                 status["jobs"].append({**job, "status": "completed", "reused": True})
                 status["completed_runs"] += 1
                 continue
+            if job["backbone"] not in verified_models:
+                entry = weights["weights"][job["backbone"]]
+                deadline = time.monotonic() + 7200
+                while not Path(entry["path"]).is_file():
+                    status.update(current={**job, "phase": "waiting_for_weights"}, updated_utc=utc_now())
+                    write_json(runtime / "status.json", status)
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Official checkpoint did not become ready: {entry['path']}")
+                    print(f"WAIT official weights: {job['backbone']}", flush=True)
+                    time.sleep(15)
+                if file_sha256(entry["path"]) != entry["sha256"]:
+                    raise ValueError(f"Cached checkpoint differs from its pinned identity: {job['backbone']}")
+                report_path = runtime / "preflights" / (job["backbone"] + ".json")
+                previous = json.loads(report_path.read_text()) if report_path.exists() else {}
+                if previous.get("plan_identity") != plan["identity"] or previous.get("status") != "passed":
+                    preflight_command = [sys.executable, "-u", str(HERE / "preflight_backbones.py"),
+                                         "--project-root", str(project), "--runtime", str(runtime),
+                                         "--weights-manifest", str(manifest_path), "--report", str(report_path),
+                                         "--device", args.device, "--backbones", job["backbone"]]
+                    preflight_log = runtime / "logs" / ("preflight_" + job["backbone"] + ".log")
+                    preflight_log.parent.mkdir(parents=True, exist_ok=True)
+                    current = {**job, "phase": "preflight", "command": preflight_command,
+                               "log": str(preflight_log), "started_utc": utc_now()}
+                    status.update(current=current, updated_utc=utc_now())
+                    with preflight_log.open("a", encoding="utf-8") as log:
+                        child = subprocess.Popen(preflight_command, cwd=str(project), env=env,
+                                                 stdout=log, stderr=subprocess.STDOUT, **options)
+                        current["pid"] = child.pid
+                        write_json(runtime / "status.json", status)
+                        if child.wait():
+                            raise RuntimeError(f"One-batch check failed: {job['backbone']}; see {preflight_log}")
+                    checked = json.loads(report_path.read_text())
+                    if checked.get("status") != "passed":
+                        raise ValueError(f"Preflight did not pass: {job['backbone']}")
+                    checked["plan_identity"] = plan["identity"]
+                    write_json(report_path, checked)
+                verified_models.add(job["backbone"])
+                reports = [json.loads(path.read_text()) for path in sorted((runtime / "preflights").glob("*.json"))]
+                reports = [report for report in reports if report.get("plan_identity") == plan["identity"]]
+                checks = [check for report in reports for check in report["checks"]]
+                write_json(runtime / "preflight.json", {"status": "passed" if len(checks) == len(args.backbones) else "partial",
+                           "checks": checks, "data_fingerprints": OFFICIAL_FINGERPRINTS, "plan_identity": plan["identity"]})
             command = [sys.executable, "-u", str(HERE / "train.py"), "--dataset", job["dataset"],
                        "--backbone", job["backbone"], "--protocol", "backbone_v1", "--seed", str(job["seed"]),
                        "--data-root", job["data_root"], "--output", job["output"], "--device", args.device,
@@ -232,17 +279,14 @@ def main(argv=None):
                 command.append("--resume")
             log_path = runtime / "logs" / (job["id"] + ".log")
             log_path.parent.mkdir(parents=True, exist_ok=True)
-            current = {**job, "status": "running", "started_utc": utc_now(), "command": command, "log": str(log_path)}
+            current = {**job, "phase": "training", "status": "running", "started_utc": utc_now(), "command": command, "log": str(log_path)}
             status.update(current=current, updated_utc=utc_now())
             write_json(runtime / "status.json", status)
             print(f"START {status['completed_runs'] + 1}/{len(jobs)} {job['id']}", flush=True)
-            env = dict(os.environ, PYTHONUNBUFFERED="1", OMP_NUM_THREADS="4", MKL_NUM_THREADS="4",
-                       TORCH_HOME=str(project / "breast-ultrasound/artifacts/torch"))
             with log_path.open("a", encoding="utf-8") as log:
                 log.write(f"\nSTART {utc_now()} {' '.join(command)}\n")
                 log.flush()
                 # On Linux the child inherits the queue lock: a crashed controller cannot create parallel runs.
-                options = {"pass_fds": (lock.fileno(),)} if sys.platform != "win32" else {}
                 child = subprocess.Popen(command, cwd=str(project), env=env, stdout=log, stderr=subprocess.STDOUT, **options)
                 current["pid"] = child.pid
                 write_json(runtime / "status.json", status)
