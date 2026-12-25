@@ -5,7 +5,7 @@ from PIL import Image
 import pytest
 import torch
 
-from dataset import KINETICS_MEAN, KINETICS_STD, load_datasets, relative_source_path, sample_indices
+from dataset import KINETICS_MEAN, KINETICS_STD, load_datasets, miccai_root, relative_source_path, sample_indices
 
 
 def make_frames(root, relative, count):
@@ -48,8 +48,14 @@ def test_whbus_publisher_paths_and_short_clips(tmp_path, nested):
     assert torch.equal(item["video"], val[0]["video"])
 
 
-def test_miccai_grouping_sparse_annotations_and_published_corrections(tmp_path):
-    root = tmp_path / "download" / "miccai_buv"
+@pytest.mark.parametrize("annotation_names", [
+    ("imagenet_vid_train_15frames.json", "imagenet_vid_val.json"),
+    ("train.json", "val.json"),
+])
+@pytest.mark.parametrize("from_download_root", [False, True])
+def test_miccai_grouping_sparse_annotations_and_published_corrections(tmp_path, annotation_names,
+                                                                    from_download_root):
+    root = tmp_path / "download" / "extracted" / "miccai_buv"
     rows = {}
     for split, videos in {
         "train": ["benign/ordinary", "benign/x63c9ba1377f35bf6", "benign/x5a1c46ec6377e946",
@@ -59,19 +65,44 @@ def test_miccai_grouping_sparse_annotations_and_published_corrections(tmp_path):
         rows[split] = []
         for relative in videos:
             make_frames(root / "rawframes", relative, 3)
-            rows[split].append({"id": len(rows[split]), "file_name": f"rawframes/{relative}/000000.png"})
+            rows[split].append({"id": len(rows[split]), "file_name": f"{relative}/000000.png",
+                                "is_vid_train_frame": False})
     # The excluded duplicate may already have been removed from the extracted frames.
     rows["train"].append({"id": 99, "file_name": "benign/x66ef02e7f1b9a0ef/000000.png"})
-    for split, images in rows.items():
-        (root / f"{split}.json").write_text(json.dumps({"images": images, "annotations": []}), encoding="utf-8")
-    train, val, audit = load_datasets("miccai-buv", tmp_path / "download", num_frames=4, image_size=8)
+    for split, filename in zip(("train", "val"), annotation_names):
+        (root / filename).write_text(json.dumps({"images": rows[split], "annotations": []}), encoding="utf-8")
+    data_root = tmp_path / "download" if from_download_root else root
+    train, val, audit = load_datasets("miccai-buv", data_root, num_frames=4, image_size=8)
     assert len(train) == 5 and len(val) == 2
     assert all(len(record.frames) == 3 for record in train.records)
     assert {row.sample_id: row.target for row in train.records}["benign/x63c9ba1377f35bf6"] == 1
     assert audit["corrections"]["train"]["excluded_duplicate"] == ["benign/x66ef02e7f1b9a0ef"]
     assert len(audit["corrections"]["train"]["relabeled_malignant"]) == 2
     assert len(audit["known_same_patient_videos"]["train"]) == 4
+    assert audit["annotation_files"] == {split: str(root / filename)
+                                         for split, filename in zip(("train", "val"), annotation_names)}
     assert train[0]["video"].shape == (3, 4, 8, 8)
+
+
+@pytest.mark.parametrize("layout,error", [
+    ("multiple_roots", "found 2"),
+    ("multiple_pairs", "Multiple MICCAI-BUV annotation pairs"),
+    ("mixed_pair", "found 0"),
+])
+def test_miccai_rejects_ambiguous_or_incomplete_annotations(tmp_path, layout, error):
+    if layout == "multiple_roots":
+        for directory in (tmp_path / "first", tmp_path / "second"):
+            directory.mkdir()
+            for filename in ("imagenet_vid_train_15frames.json", "imagenet_vid_val.json"):
+                (directory / filename).write_text("{}", encoding="utf-8")
+    else:
+        filenames = ("imagenet_vid_train_15frames.json", "imagenet_vid_val.json", "train.json", "val.json")
+        if layout == "mixed_pair":
+            filenames = ("imagenet_vid_train_15frames.json", "val.json")
+        for filename in filenames:
+            (tmp_path / filename).write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match=error):
+        miccai_root(tmp_path)
 
 
 @pytest.mark.parametrize("replacement,error", [(" 99 0", "Frame count differs"), (" 3 1", "Folder and label disagree")])

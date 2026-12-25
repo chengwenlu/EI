@@ -1,30 +1,60 @@
 # MICCAI-BUV
 
-服务器数据位置为 `/mnt/nas/yizheng/ljj/EI/dataset/MICCAI-BUV/`，原始压缩包为 `Miccai 2022 BUV Dataset.7z`。现有下载方式记录为由本机通过 SSH 中转至服务器，进度和校验写在数据目录的 `download_status.json`。 [下载与校验记录](../downloads.md)
+服务器项目根目录为 `/mnt/nas/yizheng/ljj/EI/`。本数据集的下载目录相对项目根目录为 `dataset/MICCAI-BUV/`，实际标注与帧文件位于 `dataset/MICCAI-BUV/extracted/`。原始压缩包为 `Miccai 2022 BUV Dataset.7z`，下载和解压已完成。进度与校验记录位于下载目录的 `download_status.json`。[下载与校验记录](../downloads.md)
 
 下载入口相对于本目录为 [../../download_miccai_buv.py](../../download_miccai_buv.py)，本机中转入口为 `../../artifacts/relay_miccai_buv.py`。
 
 ## 解压后的格式
 
-官方数据入口包含以下结构，外层目录名称可随解压位置变化。
+2026-12-25 在服务器核实的实际文件结构如下。压缩包内的标注文件名与作者 README 的示例文件名不同。
 
 ```text
-miccai_buv/
-├── train.json
-├── val.json
+dataset/MICCAI-BUV/extracted/
+├── imagenet_vid_train_15frames.json
+├── imagenet_vid_val.json
 └── rawframes/
-    ├── benign/<video_id>/000000.png
-    └── malignant/<video_id>/000000.png
+    ├── benign/
+    │   └── <video_id>/000000.png, 000001.png, ...
+    └── malignant/
+        └── <video_id>/000000.png, 000001.png, ...
 ```
 
-加载器读取 COCO 格式的 `images[].file_name`，按帧的上一级目录聚合为视频，再读取该目录中的完整帧序列。良恶性分类标签来自路径中的 `benign/` 或 `malignant/`。检测框保存在原标注中。[官方格式与加载代码](https://github.com/jhl-Det/CVA-Net/blob/main/datasets/coco.py)
+两份 JSON 都包含 `categories`、`videos`、`images`、`annotations`。原始训练清单有 149 个视频、20,768 帧，验证清单有 37 个视频、4,504 帧；`rawframes/` 共 186 个视频目录、25,272 张 PNG。目录类别为良性 74 段、恶性 112 段，尚未应用作者勘误。
 
-按作者的 2023-03-25 勘误，加载器排除误标的重复视频 `benign/x66ef02e7f1b9a0ef`，并把 `x63c9ba1377f35bf6`、`x5a1c46ec6377e946`、`2390fbea047347b`、`7a39ab5d4970bf89` 的分类标签统一为恶性。排除项、改标项以及这四个同患者视频在各划分中的归属记录在训练输出的 `data.json` 中。[作者勘误](https://github.com/jhl-Det/CVA-Net#news)
+[加载器](../dataset.py) 按完整标注对选择文件，同时兼容旧名称 `train.json`、`val.json`。可以传下载目录、`extracted/` 或更深层的标注目录。检测到多份完整标注对或多个候选目录时会报错，避免混用训练与验证文件。原始文件无需重命名。
+
+`images[].file_name` 实际使用 `benign/<video_id>/000000.png` 这类相对路径。加载器将它映射到 `rawframes/`，按视频目录聚合，检查标注帧存在，再按数字顺序读取该目录中的完整帧序列。也支持带 `rawframes/` 前缀的作者路径。视频级良恶性标签取自路径类别，再应用下述勘误。COCO 类别编号为 `1/2`，模型标签固定为良性 `0`、恶性 `1`，检测框保留在原 JSON 中。
+
+文件名中的 `15frames` 不表示每段视频只有 15 帧。当前分类读取使用完整视频，保留 `images` 的全部帧记录，不按 `is_vid_train_frame` 筛选。默认训练时分段随机采样 16 帧，验证时取各段中间帧；灰度帧转换为 RGB 并缩放为 112×112，单个输入张量为 `[3,16,112,112]`。
+
+按作者的 2023-03-25 勘误，加载器排除误标的重复视频 `benign/x66ef02e7f1b9a0ef`，并把 `x63c9ba1377f35bf6`、`x5a1c46ec6377e946`、`2390fbea047347b`、`7a39ab5d4970bf89` 的分类标签统一为恶性。原始帧和 JSON 保留原样，修正应用于分类样本清单。[作者勘误](https://github.com/jhl-Det/CVA-Net#news)
+
+| 划分 | 原始视频数 | 应用勘误后视频数 | 良性 | 恶性 |
+| --- | ---: | ---: | ---: | ---: |
+| train | 149 | 148 | 58 | 90 |
+| val | 37 | 37 | 13 | 24 |
+
+这四个已知同患者视频中，两段在训练集、两段在验证集。当前保留官方划分，验证结果不能表述为患者独立验证。排除项、改标项、同患者视频归属和实际标注文件路径会写入 `data.json`，准备流程也保存到 `breast-ultrasound/artifacts/prepare_and_train/miccai-buv/data_audit.json`。
 
 [训练入口](../train.py) 的默认数据根目录相对于项目根目录为 `dataset/MICCAI-BUV/`，训练命令和输出说明见 [研究入口](../README.md#训练)。
 
-## 开始实验前
+## 数据检查与训练
 
-1. 核对压缩包的校验层级及解压后的目录结构。按作者发布记录核查重复视频与标签勘误。
-2. 确认视频标识、标签定义和可用的患者标识，统计各类别和各划分的独立视频数。
-3. 核对官方划分及跨划分重复样本，记录最终使用的清单和划分依据。
+在服务器项目根目录下运行快速数据检查，检查目录、标注路径、分类标签和视频跨划分重复。
+
+```bash
+/mnt/nas/yizheng/ljj/env/mvi/bin/python breast-ultrasound/train.py \
+  --dataset miccai-buv --data-root dataset/MICCAI-BUV/extracted --check-data
+```
+
+完整准备流程还会检查全部使用帧并逐视频解码，结果保存在 `breast-ultrasound/artifacts/prepare_and_train/miccai-buv/status.json`。状态为 `ready` 表示数据检查通过。
+
+后续使用现有 R3D-18 配置训练。
+
+```bash
+TORCH_HOME=breast-ultrasound/artifacts/torch \
+  /mnt/nas/yizheng/ljj/env/mvi/bin/python breast-ultrasound/train.py \
+  --dataset miccai-buv --data-root dataset/MICCAI-BUV/extracted --device cuda:0
+```
+
+默认保留 16 帧、50 轮、batch size 4、seed 42 的配置，输出位于 `breast-ultrasound/runs/miccai-buv/r3d18_seed42/`。

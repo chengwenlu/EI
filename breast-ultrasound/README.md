@@ -28,7 +28,7 @@ python breast-ultrasound/train.py --dataset miccai-buv --check-data
 python breast-ultrasound/train.py --dataset whbus --check-data
 ```
 
-默认从项目根目录下的 `dataset/MICCAI-BUV/` 和 `dataset/WHBUS/` 读取。`--data-root` 可指定其他位置，`--frames-root` 可单独指定包含 `benign/`、`malignant/` 的帧目录。MICCAI-BUV 支持下载目录内嵌套一层或多层 `miccai_buv/`，自动定位成对的 `train.json`、`val.json`。两套具体格式见各自入口。
+默认从项目根目录下的 `dataset/MICCAI-BUV/` 和 `dataset/WHBUS/` 读取。`--data-root` 可指定其他位置，`--frames-root` 可单独指定包含 `benign/`、`malignant/` 的帧目录。MICCAI-BUV 自动定位实际压缩包中的 `imagenet_vid_train_15frames.json`、`imagenet_vid_val.json`，也兼容成对的 `train.json`、`val.json`。可以传下载目录、`extracted/` 或嵌套的标注目录；多套完整标注存在歧义时会报错。实际结构和划分统计见 [MICCAI-BUV 说明](miccai-buv/README.md)。
 
 ## 下载后自动接续
 

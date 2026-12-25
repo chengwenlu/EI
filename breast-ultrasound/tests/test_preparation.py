@@ -64,6 +64,15 @@ def test_completed_archive_is_extracted_and_accepted_by_the_real_dataset(tmp_pat
     (root / "buvimgs.zip.part").write_bytes(files["buvimgs.zip"][:32])
     runtime = tmp_path / "runtime"
     runtime.mkdir()
+    real_load = prepare.load_datasets
+
+    def load_after_extraction(*args, **kwargs):
+        saved = json.loads((root / "download_status.json").read_text())
+        assert saved["extracted"] is True
+        assert json.loads((runtime / "status.json").read_text())["status"] == "checking_dataset"
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr(prepare, "load_datasets", load_after_extraction)
     validated = prepare.prepare_dataset("whbus", runtime / "status.json", workers=2, chunk_size=1024)
     assert validated["status"] == "ready" and validated["decoded_video_clips"] == 4
     assert validated["verified_frame_files"] == 12

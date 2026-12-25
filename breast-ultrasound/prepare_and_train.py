@@ -232,6 +232,13 @@ def prepare_dataset(name, state_file, workers, chunk_size):
     extracted = extract_dataset(name, root)
     data_root = root if name == "whbus" else extracted
     frames_root = extracted if name == "whbus" else None
+    saved = json.loads((root / "download_status.json").read_text())
+    saved.update(extracted=True, extraction_directory=str(extracted), updated_utc=timestamp())
+    if name == "miccai-buv":
+        saved["verification"] = "7z_extraction_crc"
+    write_json(root / "download_status.json", saved)
+    write_json(state_file, {"dataset": name, "status": "checking_dataset", "updated_utc": timestamp(),
+                           "data_root": str(data_root)})
     settings = training_defaults(name)
     train, val, audit = load_datasets(name, data_root, num_frames=settings["num_frames"],
                                      image_size=settings["image_size"], seed=settings["seed"],
@@ -257,11 +264,6 @@ def prepare_dataset(name, state_file, workers, chunk_size):
                   "protocol": settings["protocol"], "fingerprint": audit["fingerprint"],
                   "data_root": str(data_root), "frames_root": str(frames_root) if frames_root else None}
     write_json(state_file, validation)
-    saved = json.loads((root / "download_status.json").read_text())
-    saved.update(extracted=True, extraction_directory=str(extracted), updated_utc=timestamp())
-    if name == "miccai-buv":
-        saved["verification"] = "7z_extraction_crc"
-    write_json(root / "download_status.json", saved)
     return validation
 
 

@@ -29,6 +29,10 @@ MICCAI_MALIGNANT_VIDEOS = {
     "x63c9ba1377f35bf6", "x5a1c46ec6377e946",
     "2390fbea047347b", "7a39ab5d4970bf89",
 }
+MICCAI_ANNOTATION_PAIRS = (
+    ("imagenet_vid_train_15frames.json", "imagenet_vid_val.json"),
+    ("train.json", "val.json"),
+)
 
 
 @dataclass(frozen=True)
@@ -77,29 +81,47 @@ def video_frames(root, relative):
     return tuple(path.relative_to(root).as_posix() for path in files)
 
 
+def miccai_annotation_paths(root):
+    """Resolve one complete published or legacy annotation pair without mixing them."""
+    root = Path(root)
+    matches = [{"train": root / train, "val": root / val}
+               for train, val in MICCAI_ANNOTATION_PAIRS
+               if (root / train).is_file() and (root / val).is_file()]
+    if len(matches) > 1:
+        raise ValueError(f"Multiple MICCAI-BUV annotation pairs in {root}. "
+                         "Keep one annotation pair per data directory.")
+    return matches[0] if matches else None
+
+
 def miccai_root(root):
-    """Accept either the download directory or the extracted miccai_buv directory."""
+    """Accept a download directory, extracted/ or a nested annotation directory."""
     root = Path(root).resolve()
-    if all((root / name).is_file() for name in ("train.json", "val.json")):
+    if miccai_annotation_paths(root):
         return root
-    candidates = sorted({path.parent for path in root.rglob("train.json")
-                         if (path.parent / "val.json").is_file()})
+    candidates = sorted({path.parent for train, _ in MICCAI_ANNOTATION_PAIRS
+                         for path in root.rglob(train) if miccai_annotation_paths(path.parent)})
     if len(candidates) != 1:
-        raise ValueError(f"Expected one extracted directory containing train.json and val.json under {root}; "
-                         f"found {len(candidates)}. Set --data-root to that directory.")
+        pairs = " or ".join(f"{train} + {val}" for train, val in MICCAI_ANNOTATION_PAIRS)
+        raise ValueError(f"Expected one extracted MICCAI-BUV directory containing {pairs} under {root}; "
+                         f"found {len(candidates)}. Set --data-root to that annotation directory.")
     return candidates[0]
 
 
 def read_miccai_split(root, split, frames_root=None):
     root = Path(root)
     frames_root = Path(frames_root).resolve() if frames_root else (root / "rawframes").resolve()
-    annotation = root / f"{split}.json"
+    annotations = miccai_annotation_paths(root)
+    if annotations is None:
+        raise ValueError(f"No complete MICCAI-BUV annotation pair in {root}")
+    annotation = annotations[split]
     data = json.loads(annotation.read_text(encoding="utf-8-sig"))
     images = data.get("images")
     if not isinstance(images, list) or not images:
         raise ValueError(f"Expected a nonempty COCO images list in {annotation}")
     videos = {}
     for image in images:
+        if not isinstance(image, dict) or not isinstance(image.get("file_name"), str):
+            raise ValueError(f"Expected a file_name string for every image in {annotation}")
         relative = relative_source_path(image["file_name"], "rawframes")
         if len(relative.parts) < 3:
             raise ValueError(f"Expected a class/video/frame path in {annotation}: {relative}")
@@ -257,4 +279,6 @@ def load_datasets(name, root, num_frames=16, image_size=112, seed=42, frames_roo
              "corrections": changes, "fingerprint": fingerprint,
              "known_same_patient_videos": known_patient if name == "miccai-buv" else {},
              "manifest": manifest}
+    if name == "miccai-buv":
+        audit["annotation_files"] = {split: str(path) for split, path in miccai_annotation_paths(root).items()}
     return datasets["train"], datasets["val"], audit
