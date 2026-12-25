@@ -73,3 +73,11 @@ python breast-ultrasound/train.py --dataset whbus --device cuda:0 --seed 42 --re
 服务器控制器 PID 为 `2277288`，首个训练 PID 为 `2277289`。运行目录相对于服务器项目根目录为 `breast-ultrasound/artifacts/whbus_v1_experiments/`：`launcher.json` 保存启动命令和代码来源，`status.json` 保存三个 seed 的运行状态，`seed42.log`、`seed43.log`、`seed44.log` 保存各自日志。代码快照位于该目录的 `code_20261224_175305/`。后台控制器与 SSH 会话分离；检查或恢复任务前，先核查状态、实际 PID 和输出目录的 `.run.lock`，避免重复开训。
 
 训练输出仍位于上文的 `runs/whbus/whbus_v1/r3d18_seed<seed>/`。三个 seed 已于 2026-12-25 04:13（UTC+8）全部正常早停完成；控制器已在 `runs/whbus/whbus_v1/` 写入 `comparison_summary.json` 和 `comparison_metrics.csv`，保存逐 seed 的最佳验证结果、三次均值及样本标准差（ddof=1）。
+
+**2026-12-25 12:48（UTC+8）补跑旧配置，建立三对三对照**
+
+按用户确认，保留旧配置已完成的 seed 42，串行补跑 seed 43、44。超参数复用原始基线：16 帧、112×112、batch size 4、50 轮、AdamW、学习率和权重衰减均为 `1e-4`、原有余弦衰减和增强、Kinetics-400 初始化、验证 AUC 选模。补跑使用原始实现 `4d087fc55218941b7a2f1c65f7ae7779b27dcd47` 的固定代码快照；仓库主分支则通过 GitHub push/pull 保持最新，用途分别是复现实验与同步项目记录。
+
+控制器 PID 为 `3241929`，seed 43 启动 PID 为 `3241931`，设备为 GPU 0。运行记录位于服务器 `breast-ultrasound/artifacts/whbus_legacy_comparison/`：`launcher.json` 保存来源与参数，`status.json` 保存进度，`seed43.log`、`seed44.log` 保存日志，`code_20261225_044842/` 为原始实现快照。新输出为 `breast-ultrasound/runs/whbus/r3d18_seed43/` 和 `r3d18_seed44/`。
+
+全部完成后，控制器会在服务器 `breast-ultrasound/runs/whbus/` 写入 `legacy_comparison_summary.json`，以及 `protocol_comparison_legacy_vs_whbus_v1.json`、同名 CSV。汇总使用两套配置各自的 42、43、44 三个 seed，报告均值、样本标准差（ddof=1）和同 seed 的新减旧差值；仍按相同官方验证清单、固定决策规则和各自选中的最佳轮次比较。
