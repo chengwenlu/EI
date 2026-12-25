@@ -2,7 +2,7 @@
 
 本协议仅用于 **WHBUS** 的后续 R3D-18 基线和模块比较。参数文件为 [configs/whbus_v1.json](../configs/whbus_v1.json)，训练入口会自动读取它。MICCAI-BUV 继续使用原有设置。
 
-制定依据是[第一版基线](results.md)：训练集只有 147 个视频，第 7 轮达到最佳验证 AUC，而第 50 轮训练准确率达到 98.64%、验证准确率降为 72.97%。新协议着重减缓预训练主干的更新、加强适度正则化，并明确停止与汇报规则。这是待完整训练验证的新协议，尚无提高 AUC 的实验结论。
+制定依据是[第一版基线](results.md)：训练集只有 147 个视频，第 7 轮达到最佳验证 AUC，而第 50 轮训练准确率达到 98.64%、验证准确率降为 72.97%。新协议着重减缓预训练主干的更新、加强适度正则化，并明确停止与汇报规则。三 seed 实验现已完成，观察到 AUC 提高、准确率和特异度下降；完整结果与比较限制见 [whbus_v1 评估](results_whbus_v1.md)。
 
 | 项目 | 固定设置 |
 | --- | --- |
@@ -72,4 +72,4 @@ python breast-ultrasound/train.py --dataset whbus --device cuda:0 --seed 42 --re
 
 服务器控制器 PID 为 `2277288`，首个训练 PID 为 `2277289`。运行目录相对于服务器项目根目录为 `breast-ultrasound/artifacts/whbus_v1_experiments/`：`launcher.json` 保存启动命令和代码来源，`status.json` 保存三个 seed 的运行状态，`seed42.log`、`seed43.log`、`seed44.log` 保存各自日志。代码快照位于该目录的 `code_20261224_175305/`。后台控制器与 SSH 会话分离；检查或恢复任务前，先核查状态、实际 PID 和输出目录的 `.run.lock`，避免重复开训。
 
-训练输出仍位于上文的 `runs/whbus/whbus_v1/r3d18_seed<seed>/`。全部完成后，控制器会在 `runs/whbus/whbus_v1/` 写入 `comparison_summary.json` 和 `comparison_metrics.csv`，保存逐 seed 的最佳验证结果、三次均值及样本标准差（ddof=1）。当前启动记录不表示完整训练已经完成。
+训练输出仍位于上文的 `runs/whbus/whbus_v1/r3d18_seed<seed>/`。三个 seed 已于 2026-12-25 04:13（UTC+8）全部正常早停完成；控制器已在 `runs/whbus/whbus_v1/` 写入 `comparison_summary.json` 和 `comparison_metrics.csv`，保存逐 seed 的最佳验证结果、三次均值及样本标准差（ddof=1）。

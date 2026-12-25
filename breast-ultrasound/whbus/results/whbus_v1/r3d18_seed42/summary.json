@@ -1,0 +1,78 @@
+{
+  "status": "completed",
+  "completed_epochs": 29,
+  "planned_epochs": 60,
+  "stopped_early": true,
+  "stop_reason": "early_stopping",
+  "best_epoch": 17,
+  "selection_metric": "auc",
+  "best_validation": {
+    "loss": 0.6316662495200699,
+    "accuracy": 0.7027027027027027,
+    "auc": 0.8647058823529411,
+    "macro_f1": 0.6946736684171043,
+    "balanced_accuracy": 0.7205882352941176,
+    "sensitivity": 0.9411764705882353,
+    "specificity": 0.5,
+    "confusion_matrix": [
+      [
+        10,
+        10
+      ],
+      [
+        1,
+        16
+      ]
+    ],
+    "videos": 37
+  },
+  "classes": [
+    "benign",
+    "malignant"
+  ],
+  "data_fingerprint": "ddb54013b786468a983f885db77dc402981e808f90403e6e0b084ba528885c62",
+  "config": {
+    "protocol": "whbus_v1",
+    "num_frames": 32,
+    "image_size": 112,
+    "batch_size": 8,
+    "epochs": 60,
+    "num_workers": 4,
+    "seed": 42,
+    "learning_rate": 0.0001,
+    "weight_decay": 0.01,
+    "weights": "kinetics400",
+    "selection_metric": "auc",
+    "backbone_lr_multiplier": 0.1,
+    "dropout": 0.3,
+    "label_smoothing": 0.05,
+    "gradient_clip_norm": 1.0,
+    "warmup_epochs": 5,
+    "warmup_start_factor": 0.1,
+    "min_lr_factor": 0.01,
+    "early_stopping_patience": 12,
+    "min_epochs": 20,
+    "early_stopping_min_delta": 0.001,
+    "exclude_norm_bias_decay": true,
+    "augmentation": {
+      "horizontal_flip": 0.5,
+      "brightness": 0.15,
+      "contrast": 0.15,
+      "rotation_degrees": 10.0,
+      "crop_scale_min": 0.9
+    },
+    "comparison_seeds": [
+      42,
+      43,
+      44
+    ],
+    "amp": true,
+    "dataset": "whbus",
+    "data_root": "/mnt/nas/yizheng/ljj/EI/dataset/WHBUS",
+    "frames_root": "/mnt/nas/yizheng/ljj/EI/dataset/WHBUS/buvimgs",
+    "weights_path": null,
+    "output": "/mnt/nas/yizheng/ljj/EI/breast-ultrasound/runs/whbus/whbus_v1/r3d18_seed42",
+    "device": "cuda:0",
+    "protocol_overrides": []
+  }
+}

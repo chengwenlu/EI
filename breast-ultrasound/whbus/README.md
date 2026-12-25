@@ -6,6 +6,8 @@
 
 后续 WHBUS 实验固定使用 [whbus_v1 训练协议](TRAINING.md)及其[参数文件](../configs/whbus_v1.json)。新实验使用独立输出目录，旧结果继续保留。
 
+whbus_v1 的三个 seed 已完成：平均 AUC 为 88.33% ± 2.28%，准确率为 76.58% ± 5.63%。新配置的综合表现与比较限制见 [三 seed 结果评估](results_whbus_v1.md)。
+
 ## 解压后的格式
 
 压缩包内直接包含 `benign/`、`malignant/` 和六位数字 PNG 帧名。服务器实际将两个类别目录解压到 `buvimgs/` 子目录。加载器也支持类别目录直接位于 WHBUS 数据目录的布局。

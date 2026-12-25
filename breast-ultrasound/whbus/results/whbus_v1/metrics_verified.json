@@ -1,0 +1,135 @@
+{
+  "all_predictions_and_summary_metrics_match": true,
+  "all_source_file_hashes_match": true,
+  "same_validation_video_ids_and_labels": true,
+  "standard_deviation_ddof": 1,
+  "per_seed": {
+    "42": {
+      "best_epoch": 17,
+      "completed_epochs": 29,
+      "auc": 0.8647058823529412,
+      "accuracy": 0.7027027027027027,
+      "macro_f1": 0.6946736684171042,
+      "sensitivity": 0.9411764705882353,
+      "specificity": 0.5,
+      "balanced_accuracy": 0.7205882352941176,
+      "positive_f1": 0.7441860465116279,
+      "confusion_matrix": [
+        [
+          10,
+          10
+        ],
+        [
+          1,
+          16
+        ]
+      ],
+      "correct": 26,
+      "false_positives": 10,
+      "false_negatives": 1,
+      "last_train_accuracy": 0.9455782312925171,
+      "last_val_accuracy": 0.7567567567567568,
+      "last_val_auc": 0.8588235294117648
+    },
+    "43": {
+      "best_epoch": 22,
+      "completed_epochs": 34,
+      "auc": 0.8764705882352941,
+      "accuracy": 0.7837837837837838,
+      "macro_f1": 0.7836257309941521,
+      "sensitivity": 0.8823529411764706,
+      "specificity": 0.7,
+      "balanced_accuracy": 0.7911764705882353,
+      "positive_f1": 0.7894736842105263,
+      "confusion_matrix": [
+        [
+          14,
+          6
+        ],
+        [
+          2,
+          15
+        ]
+      ],
+      "correct": 29,
+      "false_positives": 6,
+      "false_negatives": 2,
+      "last_train_accuracy": 0.9931972789115646,
+      "last_val_accuracy": 0.7567567567567568,
+      "last_val_auc": 0.8588235294117647
+    },
+    "44": {
+      "best_epoch": 30,
+      "completed_epochs": 42,
+      "auc": 0.9088235294117647,
+      "accuracy": 0.8108108108108109,
+      "macro_f1": 0.8108108108108109,
+      "sensitivity": 0.8823529411764706,
+      "specificity": 0.75,
+      "balanced_accuracy": 0.8161764705882353,
+      "positive_f1": 0.8108108108108109,
+      "confusion_matrix": [
+        [
+          15,
+          5
+        ],
+        [
+          2,
+          15
+        ]
+      ],
+      "correct": 30,
+      "false_positives": 5,
+      "false_negatives": 2,
+      "last_train_accuracy": 1.0,
+      "last_val_accuracy": 0.8108108108108109,
+      "last_val_auc": 0.9058823529411765
+    }
+  },
+  "three_seed_metrics": {
+    "auc": {
+      "mean": 0.8833333333333333,
+      "std": 0.022845451368100112
+    },
+    "accuracy": {
+      "mean": 0.7657657657657658,
+      "std": 0.05626124322881439
+    },
+    "macro_f1": {
+      "mean": 0.763036736740689,
+      "std": 0.06074445632418531
+    },
+    "balanced_accuracy": {
+      "mean": 0.7759803921568628,
+      "std": 0.049572858314103886
+    },
+    "sensitivity": {
+      "mean": 0.9019607843137255,
+      "std": 0.03396178054056623
+    },
+    "specificity": {
+      "mean": 0.65,
+      "std": 0.1322875655532295
+    }
+  },
+  "new_mean_minus_old_seed42_percentage_points": {
+    "auc": 2.7450980392156876,
+    "accuracy": -4.504504504504503,
+    "macro_f1": -4.721967351572132,
+    "balanced_accuracy": -3.578431372549018,
+    "sensitivity": 7.843137254901967,
+    "specificity": -15.000000000000002
+  },
+  "new_seed42_minus_old_seed42_percentage_points": {
+    "auc": 0.8823529411764786,
+    "accuracy": -10.81081081081081,
+    "macro_f1": -11.558274183930607,
+    "balanced_accuracy": -9.11764705882353,
+    "sensitivity": 11.764705882352944,
+    "specificity": -30.000000000000004
+  },
+  "old_protocol_seeds_available": [
+    42
+  ],
+  "comparison_limit": "Old protocol has one seed; new protocol has three. This is not a matched multi-seed comparison."
+}
