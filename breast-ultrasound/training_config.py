@@ -1,14 +1,18 @@
-"""Versioned training defaults; only WHBUS opts into the new protocol."""
+"""Versioned training defaults with a separate cross-backbone experiment group."""
 
 from copy import deepcopy
 import json
 from pathlib import Path
+
+from backbone_specs import KINETICS_NORMALIZATION
 
 
 HERE = Path(__file__).resolve().parent
 LEGACY_AUGMENTATION = {"horizontal_flip": 0.5, "brightness": 0.1, "contrast": 0.1,
                        "rotation_degrees": 0.0, "crop_scale_min": 1.0}
 LEGACY_DEFAULTS = {
+    "backbone": "r3d18", "normalization": KINETICS_NORMALIZATION,
+    "split_protocol": "publisher_official_holdout_with_errata",
     "protocol": "legacy", "num_frames": 16, "image_size": 112, "batch_size": 4,
     "epochs": 50, "num_workers": 4, "seed": 42, "learning_rate": 1e-4,
     "weight_decay": 1e-4, "weights": "kinetics400", "selection_metric": "auc",
@@ -26,21 +30,22 @@ def training_defaults(dataset, protocol=None):
         raise ValueError(f"Unknown dataset: {dataset}")
     protocol = protocol or ("whbus_v1" if dataset == "whbus" else "legacy")
     config = deepcopy(LEGACY_DEFAULTS)
-    if protocol == "whbus_v1":
-        if dataset != "whbus":
+    if protocol in ("whbus_v1", "backbone_v1"):
+        if protocol == "whbus_v1" and dataset != "whbus":
             raise ValueError("whbus_v1 is exclusively for WHBUS.")
-        saved = json.loads((HERE / "configs" / "whbus_v1.json").read_text(encoding="utf-8"))
-        if saved.pop("schema_version") != 1 or saved.pop("dataset") != dataset:
-            raise ValueError("Invalid WHBUS protocol file.")
+        saved = json.loads((HERE / "configs" / f"{protocol}.json").read_text(encoding="utf-8"))
+        supported = saved.pop("dataset")
+        if saved.pop("schema_version") != 1 or supported not in (dataset, "both"):
+            raise ValueError("Invalid training protocol file.")
         config.update(saved)
     elif protocol != "legacy":
         raise ValueError(f"Unknown training protocol: {protocol}")
     return config
 
 
-def default_output(dataset, seed=42, protocol=None):
+def default_output(dataset, seed=42, protocol=None, backbone="r3d18"):
     protocol = protocol or training_defaults(dataset)["protocol"]
     parent = HERE / "runs" / dataset
     if protocol != "legacy":
         parent = parent / protocol
-    return parent / f"r3d18_seed{seed}"
+    return parent / f"{backbone}_seed{seed}"

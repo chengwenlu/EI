@@ -2,7 +2,7 @@
 
 WHBUS 和 MICCAI-BUV 的主实验统一沿用数据作者发布的固定训练/验证划分。后续 backbone 比较和模块消融均使用这些清单；不重新随机划分，不将五折结果混入主实验表。42、43、44 是重复训练的随机种子，改变初始化、抽帧、增强和训练顺序，不改变视频的训练/验证归属。
 
-这里固定的是数据划分。WHBUS 的 `whbus_v1` 和 MICCAI-BUV 当前的 `legacy` 仍是各自的训练参数设置，详见 [WHBUS 训练协议](whbus/TRAINING.md) 和 [MICCAI-BUV 说明](miccai-buv/README.md)。本次核查未更改输入设置、优化器、训练预算或已有检查点。
+这里固定的是数据划分。历史 WHBUS `whbus_v1` 和 MICCAI-BUV `legacy` 保留各自设置。新建的 [六 backbone 比较](BACKBONE_EXPERIMENTS.md) 显式使用共同的 `backbone_v1` 设置并分别重跑基础模型；所有实验组均沿用本文件规定的作者划分，已有检查点不混用。
 
 ## 文献依据与核实范围
 

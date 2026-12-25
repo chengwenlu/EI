@@ -13,13 +13,15 @@
 
 ## 数据加载与模型
 
+新的 [六 backbone 串行比较](BACKBONE_EXPERIMENTS.md) 使用 `backbone_v1`：R3D-18、R(2+1)D-18、MC3-18、TSM-ResNet50、Video Swin-T、MViTv2-S，在两个数据集上各跑 seeds 42、43、44，共 36 个 run。输入统一为 16 帧、224×224、batch size 4，使用各自官方 Kinetics-400 检查点。该组单独保存，不与历史 112×112 的结果混排。
+
 主实验统一遵循 [官方划分与实验比较规则](EXPERIMENT_PROTOCOL.md)：WHBUS 为 147/37，MICCAI-BUV 应用作者勘误后为 148/37。所有 backbone 和模块对比保留作者的视频归属，seed 仅用于重复训练。2026-12-25 已逐项核对服务器现有 7 个 run，均符合发布清单，无须因划分问题重跑。
 
 [dataset.py](dataset.py) 按官方训练、验证清单，以一个视频为一个样本，标签固定为 `benign=0`、`malignant=1`。MICCAI-BUV 使用 COCO JSON 中的帧路径确定视频归属，从 `rawframes/` 读取完整视频。WHBUS 使用 `tsm_train.txt` 和 `tsm_val.txt`，将清单里的作者绝对路径映射到实际解压位置。
 
 WHBUS 新实验使用 [whbus_v1 固定训练协议](whbus/TRAINING.md)，分段采样 32 帧；MICCAI-BUV 保持原来的 16 帧设置。训练时在每段内随机取帧，验证时取段中间帧，短视频通过重复采样组成固定长度输入。帧转为 RGB，模型输入为 112×112，训练增强在同一 clip 内保持一致。
 
-[models.py](models.py) 使用 torchvision 的 **3D ResNet-18（R3D-18）**，输入为 `[B,3,T,H,W]`，分类头输出两类分数。默认加载 Kinetics-400 预训练权重，归一化采用对应的均值和标准差。[Torchvision 模型说明](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.video.r3d_18.html)
+[models.py](models.py) 保留默认 **R3D-18**，并支持上述六种 backbone，统一输入 `[B,3,T,H,W]`、输出两个类别分数。`--backbone` 选择模型；本组显式使用 `--protocol backbone_v1`。历史入口和检查点保持兼容。[Torchvision 模型说明](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.video.r3d_18.html)
 
 ## 检查数据
 

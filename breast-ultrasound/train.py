@@ -1,4 +1,4 @@
-"""Train a two-class R3D-18 baseline on either breast ultrasound video dataset."""
+"""Train video backbones on the publisher's breast ultrasound train/val splits."""
 
 from __future__ import annotations
 
@@ -21,7 +21,9 @@ from sklearn.metrics import confusion_matrix, f1_score, roc_auc_score
 from tqdm import tqdm
 
 from dataset import CLASSES, DATASET_FOLDERS, load_datasets
-from models import build_resnet3d
+from backbone_specs import BACKBONES, OFFICIAL_FINGERPRINTS, backbone_spec
+from models import build_backbone, build_resnet3d, cached_weights_path, classifier_module
+from prepare_backbones import file_sha256
 from training_config import IMMUTABLE_SETTINGS, default_output, training_defaults
 
 
@@ -168,9 +170,7 @@ def selection_score(metrics, metric):
 def create_optimizer(model, config):
     if config["backbone_lr_multiplier"] == 1 and not config["exclude_norm_bias_decay"]:
         return torch.optim.AdamW(model.parameters(), lr=config["learning_rate"], weight_decay=config["weight_decay"])
-    if not hasattr(model, "fc"):
-        raise ValueError("The selected model must expose its classifier as .fc for grouped learning rates.")
-    classifier = {id(parameter) for parameter in model.fc.parameters()}
+    classifier = {id(parameter) for parameter in classifier_module(model).parameters()}
     groups = {}
     for name, parameter in model.named_parameters():
         if not parameter.requires_grad:
@@ -265,11 +265,27 @@ def train(config, train_data, val_data, audit, resume=False):
             raise FileExistsError(f"Training outputs exist in {output}. Use the same settings with --resume.")
         write_json(output / "config.json", config)
         write_json(output / "data.json", audit)
-        if config["dataset"] == "whbus":
-            os.environ.setdefault("TORCH_HOME", str(HERE / "artifacts" / "torch"))
+        os.environ.setdefault("TORCH_HOME", str(HERE / "artifacts" / "torch"))
         seed_everything(config["seed"])
-        model = build_resnet3d("none" if checkpoint else config["weights"],
-                               None if checkpoint else config["weights_path"], dropout=config["dropout"]).to(device)
+        initialization = ("none" if checkpoint else config["weights"], None if checkpoint else config["weights_path"])
+        if config["backbone"] == "r3d18":
+            model = build_resnet3d(*initialization, dropout=config["dropout"])
+        else:
+            model = build_backbone(config["backbone"], *initialization, dropout=config["dropout"],
+                                   num_frames=config["num_frames"])
+        model = model.to(device)
+        if not checkpoint:
+            metadata = backbone_spec(config["backbone"])
+            weight_file = Path(config["weights_path"]) if config["weights_path"] else cached_weights_path(config["backbone"])
+            metadata.update(backbone=config["backbone"], weights=config["weights"],
+                            parameters=sum(parameter.numel() for parameter in model.parameters()),
+                            trainable_parameters=sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad),
+                            input_shape=[3, config["num_frames"], config["image_size"], config["image_size"]],
+                            torch_version=str(torch.__version__),
+                            stochastic_depth_max=0.1 if config["backbone"] in ("swin3d_t", "mvit_v2_s") else 0.0)
+            if (config["weights"] != "none" or config["weights_path"]) and weight_file.is_file():
+                metadata.update(weights_file=str(weight_file), weights_sha256=file_sha256(weight_file))
+            write_json(output / "model.json", metadata)
         optimizer = create_optimizer(model, config)
         scheduler = create_scheduler(optimizer, config)
         scaler = create_scaler(config["amp"] and device.type == "cuda")
@@ -349,8 +365,9 @@ def train(config, train_data, val_data, audit, resume=False):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, choices=tuple(DATASET_FOLDERS))
-    parser.add_argument("--protocol", choices=("legacy", "whbus_v1"),
-                        help="New WHBUS runs default to whbus_v1; MICCAI-BUV retains legacy settings")
+    parser.add_argument("--backbone", choices=BACKBONES)
+    parser.add_argument("--protocol", choices=("legacy", "whbus_v1", "backbone_v1"),
+                        help="Use backbone_v1 for the common 16-frame 224px multi-backbone comparison")
     parser.add_argument("--data-root", type=Path, help="Extracted dataset or download directory")
     parser.add_argument("--frames-root", type=Path, help="Override the directory containing benign/ and malignant/")
     parser.add_argument("--output", type=Path)
@@ -363,7 +380,7 @@ def parse_args(argv=None):
     for name in float_settings:
         parser.add_argument("--" + name.replace("_", "-"), type=float)
     parser.add_argument("--weights", choices=("kinetics400", "none"))
-    parser.add_argument("--weights-path", type=Path, help="Local torchvision Kinetics-400 R3D-18 state dict")
+    parser.add_argument("--weights-path", type=Path, help="Local official Kinetics-400 checkpoint for the selected backbone")
     parser.add_argument("--device", default="auto", help="auto, cpu or cuda:N")
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--selection-metric", choices=("auc", "macro_f1", "accuracy"))
@@ -378,8 +395,10 @@ def parse_args(argv=None):
         parser.error("whbus_v1 is exclusively for WHBUS.")
     saved = {}
     output = args.output
+    protocol_hint = args.protocol or ("backbone_v1" if args.backbone and args.backbone != "r3d18" else None)
     if args.resume:
-        output = output or default_output(args.dataset, args.seed if args.seed is not None else 42, args.protocol)
+        output = output or default_output(args.dataset, args.seed if args.seed is not None else 42,
+                                           protocol_hint, args.backbone or "r3d18")
         saved_path = output / "config.json"
         if not saved_path.is_file() and args.output is None and args.protocol is None:
             historical = default_output(args.dataset, args.seed if args.seed is not None else 42, "legacy")
@@ -391,12 +410,14 @@ def parse_args(argv=None):
             parser.error(f"Cannot read resume configuration: {exc}")
         if saved.get("dataset") != args.dataset:
             parser.error("The resumed dataset must match config.json.")
-    protocol = args.protocol or (saved.get("protocol", "legacy") if saved else None)
+    protocol = args.protocol or (saved.get("protocol", "legacy") if saved else protocol_hint)
     try:
         config = training_defaults(args.dataset, protocol)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     config.update(saved)
+    config["backbone"] = args.backbone or saved.get("backbone", "r3d18")
+    config["normalization"] = backbone_spec(config["backbone"])["normalization"]
     if args.protocol is not None:
         config["protocol"] = args.protocol
     for name in integer_settings + float_settings + ("weights", "selection_metric", "exclude_norm_bias_decay"):
@@ -419,18 +440,21 @@ def parse_args(argv=None):
     if (not 0 <= config["warmup_epochs"] < config["epochs"] or not 0 <= config["min_epochs"] <= config["epochs"]
             or config["early_stopping_patience"] < 0):
         parser.error("Warm-up must be shorter than training; min epochs must fit the budget; patience must be nonnegative.")
+    if config["backbone"] == "mvit_v2_s" and (config["num_frames"] != 16 or config["image_size"] != 224):
+        parser.error("The official torchvision MViTv2-S implementation requires 16 frames at 224x224.")
     config["dataset"] = args.dataset
     config["amp"] = False if args.no_amp else saved.get("amp", True)
     config["data_root"] = str(Path(args.data_root or saved.get("data_root") or PROJECT_ROOT / "dataset" / DATASET_FOLDERS[args.dataset]).resolve())
     for key in ("frames_root", "weights_path"):
         value = getattr(args, key) or saved.get(key)
         config[key] = str(Path(value).resolve()) if value else None
-    config["output"] = str((output or default_output(args.dataset, config["seed"], config["protocol"])).resolve())
+    config["output"] = str((output or default_output(args.dataset, config["seed"], config["protocol"], config["backbone"])).resolve())
     config["device"] = ("cuda:0" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
     device = torch.device(config["device"])
     if device.type not in ("cpu", "cuda") or device.type == "cuda" and not torch.cuda.is_available():
         parser.error("Choose an available CPU or CUDA device.")
     reference = training_defaults(args.dataset, config["protocol"])
+    reference.update(backbone=config["backbone"], normalization=config["normalization"])
     config["protocol_overrides"] = [key for key in reference if key not in ("num_workers", "seed", "comparison_seeds")
                                     and config[key] != reference[key]]
     return parser, args, config
@@ -443,7 +467,10 @@ def main(argv=None):
         return
     try:
         train_data, val_data, audit = load_datasets(config["dataset"], config["data_root"], config["num_frames"],
-                                                   config["image_size"], config["seed"], config["frames_root"], config["augmentation"])
+                                                   config["image_size"], config["seed"], config["frames_root"], config["augmentation"],
+                                                   config["normalization"])
+        if config["protocol"] == "backbone_v1" and audit["fingerprint"] != OFFICIAL_FINGERPRINTS[config["dataset"]]:
+            raise ValueError("backbone_v1 requires the audited publisher split, corrected labels and complete frame lists.")
         print(json.dumps({"protocol": config["protocol"], "protocol_overrides": config["protocol_overrides"]}), flush=True)
         print(json.dumps({key: audit[key] for key in ("dataset", "root", "classes", "class_counts", "corrections")},
                          ensure_ascii=False), flush=True)

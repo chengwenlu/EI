@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+import math
 from pathlib import Path, PurePosixPath
 import random
 import re
@@ -190,7 +191,7 @@ class BreastVideoDataset(Dataset):
     """One ordered RGB clip [C,T,H,W] and one binary target per video."""
 
     def __init__(self, frames_root, records, num_frames=16, image_size=112, training=False, seed=42,
-                 augmentation=None):
+                 augmentation=None, normalization=None):
         if num_frames < 1 or image_size < 1 or not records:
             raise ValueError("Each split must contain videos; num_frames and image_size must be positive.")
         self.frames_root = Path(frames_root).resolve()
@@ -210,8 +211,13 @@ class BreastVideoDataset(Dataset):
                 or not 0 <= aug["contrast"] < 1 or not 0 <= aug["rotation_degrees"] <= 30
                 or not 0 < aug["crop_scale_min"] <= 1):
             raise ValueError("Invalid video augmentation setting.")
-        self.mean = torch.tensor(KINETICS_MEAN).view(3, 1, 1, 1)
-        self.std = torch.tensor(KINETICS_STD).view(3, 1, 1, 1)
+        normalization = normalization or {"mean": KINETICS_MEAN, "std": KINETICS_STD}
+        mean, std = normalization["mean"], normalization["std"]
+        if (len(mean) != 3 or len(std) != 3 or not all(math.isfinite(value) for value in (*mean, *std))
+                or min(std) <= 0):
+            raise ValueError("Normalization requires three finite means and positive standard deviations.")
+        self.mean = torch.tensor(mean).view(3, 1, 1, 1)
+        self.std = torch.tensor(std).view(3, 1, 1, 1)
 
     def __len__(self):
         return len(self.records)
@@ -254,7 +260,8 @@ class BreastVideoDataset(Dataset):
         return {"video": video, "target": record.target, "sample_id": record.sample_id}
 
 
-def load_datasets(name, root, num_frames=16, image_size=112, seed=42, frames_root=None, augmentation=None):
+def load_datasets(name, root, num_frames=16, image_size=112, seed=42, frames_root=None, augmentation=None,
+                  normalization=None):
     if name not in DATASET_FOLDERS:
         raise ValueError(f"Unsupported dataset: {name}")
     root = miccai_root(root) if name == "miccai-buv" else Path(root).resolve()
@@ -263,7 +270,7 @@ def load_datasets(name, root, num_frames=16, image_size=112, seed=42, frames_roo
     for split in ("train", "val"):
         frame_root, records, audit = read_split(root, split, frames_root)
         datasets[split] = BreastVideoDataset(frame_root, records, num_frames, image_size, split == "train", seed,
-                                           augmentation if split == "train" else None)
+                                           augmentation if split == "train" else None, normalization)
         changes[split] = audit
     overlap = {row.sample_id for row in datasets["train"].records} & {row.sample_id for row in datasets["val"].records}
     if overlap:
