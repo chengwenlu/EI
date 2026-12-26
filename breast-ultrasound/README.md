@@ -13,6 +13,8 @@
 
 ## 数据加载与模型
 
+[MC3-18 模块消融](POOLING_ABLATION.md) 说明横向参照池化、邻帧支持与相似度校正的时间池化，列出两套训练集的观察、论文来源、消融与结果核验方式。
+
 新的 [六 backbone 串行比较](BACKBONE_EXPERIMENTS.md) 使用 `backbone_v1`：R3D-18、R(2+1)D-18、MC3-18、TSM-ResNet50、Video Swin-T、MViTv2-S，在两个数据集上各固定 **seed 42** 初筛，共 **12 个 run**。输入统一为 16 帧、224×224、batch size 4，使用各自官方 Kinetics-400 检查点。该组单独保存，不与历史 112×112 的结果混排；单次结果不代表已经验证训练稳定性。
 
 主实验统一遵循 [官方划分与实验比较规则](EXPERIMENT_PROTOCOL.md)：WHBUS 为 147/37，MICCAI-BUV 应用作者勘误后为 148/37。所有 backbone 和模块对比保留作者的视频归属，seed 仅用于重复训练。2026-12-25 已逐项核对服务器现有 7 个 run，均符合发布清单，无须因划分问题重跑。

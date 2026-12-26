@@ -9,6 +9,7 @@ from torchvision.models.video import mc3_18, mvit_v2_s, r2plus1d_18, r3d_18, swi
 from torchvision.ops import StochasticDepth
 
 from backbone_specs import BACKBONES, backbone_spec
+from evidence_pooling import EvidencePool, POOLING
 
 
 BUILDERS = {"r3d18": r3d_18, "r2plus1d18": r2plus1d_18, "mc3_18": mc3_18,
@@ -89,11 +90,14 @@ def cached_weights_path(name):
     return Path(torch.hub.get_dir()) / "checkpoints" / backbone_spec(name)["url"].rsplit("/", 1)[1]
 
 
-def build_backbone(name="r3d18", weights="kinetics400", weights_path=None, dropout=0.0, num_frames=16):
+def build_backbone(name="r3d18", weights="kinetics400", weights_path=None, dropout=0.0, num_frames=16,
+                   pooling="mean", seed=42):
     if name not in BACKBONES or weights not in ("kinetics400", "none"):
         raise ValueError("Select a registered backbone and kinetics400 or none weights.")
     if not 0 <= dropout < 1 or num_frames < 1:
         raise ValueError("Dropout must be in [0, 1); num_frames must be positive.")
+    if pooling not in POOLING or (pooling != "mean" and name != "mc3_18"):
+        raise ValueError("The pooling study requires MC3-18 and a registered pool.")
     if name == "mvit_v2_s" and num_frames != 16:
         raise ValueError("The official torchvision MViTv2-S architecture requires 16 frames.")
     model = TSMResNet50(num_frames, dropout) if name == "tsm_resnet50" else BUILDERS[name](weights=None)
@@ -118,6 +122,8 @@ def build_backbone(name="r3d18", weights="kinetics400", weights_path=None, dropo
             model.load_state_dict(state, strict=True)
     if name in ("r3d18", "r2plus1d18", "mc3_18"):
         model.fc = nn.Linear(model.fc.in_features, 2)
+        if pooling != "mean":
+            model.avgpool = EvidencePool(model.fc.in_features, pooling, seed)
         if dropout:
             # Preserve the historical R3D checkpoint's fc.weight/fc.bias names.
             model.avgpool = nn.Sequential(model.avgpool, nn.Dropout(dropout))

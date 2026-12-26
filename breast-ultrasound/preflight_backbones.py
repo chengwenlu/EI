@@ -13,6 +13,7 @@ from torch.utils.data import DataLoader, Subset
 
 from backbone_specs import BACKBONES, OFFICIAL_FINGERPRINTS, backbone_spec
 from dataset import load_datasets
+from evidence_pooling import POOLING
 from models import build_backbone, classifier_module
 from train import create_optimizer, run_epoch, seed_everything, write_json
 from training_config import training_defaults
@@ -33,7 +34,10 @@ def main(argv=None):
     parser.add_argument("--report", type=Path)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--backbones", nargs="+", choices=BACKBONES, default=list(BACKBONES))
+    parser.add_argument("--pooling", choices=POOLING, default="mean")
     args = parser.parse_args(argv)
+    if args.pooling != "mean" and (args.backbones != ["mc3_18"] or not args.report):
+        parser.error("Specify --backbones mc3_18 and a separate --report for pooling checks.")
     project = args.project_root.resolve()
     runtime = args.runtime or project / "breast-ultrasound/artifacts/backbone_v1_seed42_queue"
     runtime.mkdir(parents=True, exist_ok=True)
@@ -60,13 +64,14 @@ def main(argv=None):
     for name in args.backbones:
         started = time.monotonic()
         config = training_defaults("whbus", "backbone_v1")
+        config.update(backbone=name, pooling=args.pooling)
         norm = backbone_spec(name)["normalization"]
         for split in [split for pair in data.values() for split in pair]:
             split.mean = torch.tensor(norm["mean"]).view(3, 1, 1, 1)
             split.std = torch.tensor(norm["std"]).view(3, 1, 1, 1)
         seed_everything(42)
         model = build_backbone(name, weights_path=weights["weights"][name]["path"],
-                               dropout=config["dropout"], num_frames=16).to(device)
+                               dropout=config["dropout"], num_frames=16, pooling=args.pooling).to(device)
         optimizer = create_optimizer(model, config)
         # A one-batch check has no calibration batches for GradScaler's default 65536 scale.
         # Use a conservative check-only scale; formal training keeps its normal adaptive scaler.
@@ -81,6 +86,11 @@ def main(argv=None):
             raise ValueError(f"Classifier received no gradient: {name}")
         if any(not torch.isfinite(parameter.grad).all() for parameter in model.parameters() if parameter.grad is not None):
             raise ValueError(f"A non-finite gradient was produced: {name}")
+        if args.pooling != "mean":
+            for branch in model.avgpool[0].children():
+                grad = branch.score.weight.grad
+                if grad is None or not torch.count_nonzero(grad):
+                    raise ValueError(f"No pooling score gradient: {type(branch).__name__}")
         validation_metrics, rows = run_epoch(model, balanced_batch(data["miccai-buv"][1]), device)
         # Small serialization check; the common trainer's interrupted-resume path is tested separately.
         head = {key: value.detach().cpu() for key, value in classifier_module(model).state_dict().items()}
@@ -90,7 +100,7 @@ def main(argv=None):
         restored = torch.load(buffer, weights_only=True)
         if any(not torch.equal(restored[key], value) for key, value in head.items()):
             raise ValueError(f"Head checkpoint round-trip failed: {name}")
-        report["checks"].append({"backbone": name, "status": "passed", "batch_size": 4,
+        report["checks"].append({"backbone": name, "pooling": args.pooling, "status": "passed", "batch_size": 4,
                                  "input_shape": [4, 3, 16, 224, 224], "train_loss": training_metrics["loss"],
                                  "validation_loss": validation_metrics["loss"], "validation_predictions": len(rows),
                                  "parameters": sum(parameter.numel() for parameter in model.parameters()),

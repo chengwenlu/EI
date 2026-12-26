@@ -22,6 +22,7 @@ from tqdm import tqdm
 
 from dataset import CLASSES, DATASET_FOLDERS, load_datasets
 from backbone_specs import BACKBONES, OFFICIAL_FINGERPRINTS, backbone_spec
+from evidence_pooling import POOLING
 from models import build_backbone, build_resnet3d, cached_weights_path, classifier_module
 from prepare_backbones import file_sha256
 from training_config import IMMUTABLE_SETTINGS, default_output, training_defaults
@@ -171,6 +172,8 @@ def create_optimizer(model, config):
     if config["backbone_lr_multiplier"] == 1 and not config["exclude_norm_bias_decay"]:
         return torch.optim.AdamW(model.parameters(), lr=config["learning_rate"], weight_decay=config["weight_decay"])
     classifier = {id(parameter) for parameter in classifier_module(model).parameters()}
+    if config.get("pooling", "mean") != "mean":
+        classifier.update(id(p) for p in model.avgpool.parameters())
     groups = {}
     for name, parameter in model.named_parameters():
         if not parameter.requires_grad:
@@ -272,12 +275,12 @@ def train(config, train_data, val_data, audit, resume=False):
             model = build_resnet3d(*initialization, dropout=config["dropout"])
         else:
             model = build_backbone(config["backbone"], *initialization, dropout=config["dropout"],
-                                   num_frames=config["num_frames"])
+                                   num_frames=config["num_frames"], pooling=config["pooling"], seed=config["seed"])
         model = model.to(device)
         if not checkpoint:
             metadata = backbone_spec(config["backbone"])
             weight_file = Path(config["weights_path"]) if config["weights_path"] else cached_weights_path(config["backbone"])
-            metadata.update(backbone=config["backbone"], weights=config["weights"],
+            metadata.update(backbone=config["backbone"], weights=config["weights"], pooling=config["pooling"],
                             parameters=sum(parameter.numel() for parameter in model.parameters()),
                             trainable_parameters=sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad),
                             input_shape=[3, config["num_frames"], config["image_size"], config["image_size"]],
@@ -366,6 +369,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, choices=tuple(DATASET_FOLDERS))
     parser.add_argument("--backbone", choices=BACKBONES)
+    parser.add_argument("--pooling", choices=POOLING, help="Optional MC3-18 readout for the pooling ablation")
     parser.add_argument("--protocol", choices=("legacy", "whbus_v1", "backbone_v1"),
                         help="Use backbone_v1 for the common 16-frame 224px multi-backbone comparison")
     parser.add_argument("--data-root", type=Path, help="Extracted dataset or download directory")
@@ -398,9 +402,9 @@ def parse_args(argv=None):
     protocol_hint = args.protocol or ("backbone_v1" if args.backbone and args.backbone != "r3d18" else None)
     if args.resume:
         output = output or default_output(args.dataset, args.seed if args.seed is not None else 42,
-                                           protocol_hint, args.backbone or "r3d18")
+                                           protocol_hint, args.backbone or "r3d18", args.pooling or "mean")
         saved_path = output / "config.json"
-        if not saved_path.is_file() and args.output is None and args.protocol is None:
+        if not saved_path.is_file() and args.output is None and args.protocol is None and not args.backbone and not args.pooling:
             historical = default_output(args.dataset, args.seed if args.seed is not None else 42, "legacy")
             if (historical / "config.json").is_file():
                 output, saved_path = historical, historical / "config.json"
@@ -417,6 +421,10 @@ def parse_args(argv=None):
         parser.error(str(exc))
     config.update(saved)
     config["backbone"] = args.backbone or saved.get("backbone", "r3d18")
+    config["pooling"] = args.pooling or saved.get("pooling", "mean")
+    if config["pooling"] not in POOLING or (config["pooling"] != "mean" and
+                                           (config["backbone"] != "mc3_18" or protocol != "backbone_v1")):
+        parser.error("Non-default pooling requires --backbone mc3_18 --protocol backbone_v1.")
     config["normalization"] = backbone_spec(config["backbone"])["normalization"]
     if args.protocol is not None:
         config["protocol"] = args.protocol
@@ -448,13 +456,14 @@ def parse_args(argv=None):
     for key in ("frames_root", "weights_path"):
         value = getattr(args, key) or saved.get(key)
         config[key] = str(Path(value).resolve()) if value else None
-    config["output"] = str((output or default_output(args.dataset, config["seed"], config["protocol"], config["backbone"])).resolve())
+    config["output"] = str((output or default_output(args.dataset, config["seed"], config["protocol"],
+                                                     config["backbone"], config["pooling"])).resolve())
     config["device"] = ("cuda:0" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
     device = torch.device(config["device"])
     if device.type not in ("cpu", "cuda") or device.type == "cuda" and not torch.cuda.is_available():
         parser.error("Choose an available CPU or CUDA device.")
     reference = training_defaults(args.dataset, config["protocol"])
-    reference.update(backbone=config["backbone"], normalization=config["normalization"])
+    reference.update(backbone=config["backbone"], normalization=config["normalization"], pooling=config["pooling"])
     config["protocol_overrides"] = [key for key in reference if key not in ("num_workers", "seed", "comparison_seeds")
                                     and config[key] != reference[key]]
     return parser, args, config

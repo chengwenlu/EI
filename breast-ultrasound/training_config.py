@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 LEGACY_AUGMENTATION = {"horizontal_flip": 0.5, "brightness": 0.1, "contrast": 0.1,
                        "rotation_degrees": 0.0, "crop_scale_min": 1.0}
 LEGACY_DEFAULTS = {
-    "backbone": "r3d18", "normalization": KINETICS_NORMALIZATION,
+    "backbone": "r3d18", "pooling": "mean", "normalization": KINETICS_NORMALIZATION,
     "split_protocol": "publisher_official_holdout_with_errata",
     "protocol": "legacy", "num_frames": 16, "image_size": 112, "batch_size": 4,
     "epochs": 50, "num_workers": 4, "seed": 42, "learning_rate": 1e-4,
@@ -43,9 +43,11 @@ def training_defaults(dataset, protocol=None):
     return config
 
 
-def default_output(dataset, seed=42, protocol=None, backbone="r3d18"):
+def default_output(dataset, seed=42, protocol=None, backbone="r3d18", pooling="mean"):
     protocol = protocol or training_defaults(dataset)["protocol"]
     parent = HERE / "runs" / dataset
+    if pooling != "mean":
+        return parent / "pooling_v1" / f"{backbone}_{pooling}_seed{seed}"
     if protocol != "legacy":
         parent = parent / protocol
     return parent / f"{backbone}_seed{seed}"

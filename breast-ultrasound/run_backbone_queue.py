@@ -20,7 +20,7 @@ from prepare_backbones import file_sha256
 
 HERE = Path(__file__).resolve().parent
 METRICS = ("auc", "accuracy", "macro_f1", "balanced_accuracy", "sensitivity", "specificity")
-TRAINING_CODE_FILES = ("train.py", "dataset.py", "models.py", "training_config.py", "backbone_specs.py",
+TRAINING_CODE_FILES = ("train.py", "dataset.py", "models.py", "evidence_pooling.py", "training_config.py", "backbone_specs.py",
                        "configs/backbone_v1.json", "configs/whbus_v1.json")
 
 
@@ -107,7 +107,8 @@ def checked_summary(job):
     summary = json.loads(path.read_text(encoding="utf-8"))
     config = summary["config"]
     expected = {"dataset": job["dataset"], "backbone": job["backbone"], "seed": job["seed"], "protocol": "backbone_v1"}
-    if any(config.get(key) != value for key, value in expected.items()):
+    if (any(config.get(key) != value for key, value in expected.items())
+            or config.get("pooling", "mean") != job.get("pooling", "mean")):
         raise ValueError(f"Run identity mismatch: {path}")
     if summary["data_fingerprint"] != OFFICIAL_FINGERPRINTS[job["dataset"]] or config.get("protocol_overrides"):
         raise ValueError(f"Run does not match the fixed official-split comparison protocol: {path}")
