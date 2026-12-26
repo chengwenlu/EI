@@ -55,6 +55,8 @@ python -u breast-ultrasound/run_backbone_queue.py --device cuda:0 --code-commit 
 
 检查很短，在每个 backbone 首次进入队列时执行：只跑一个 batch 的 WHBUS 训练和一个 batch 的 MICCAI-BUV 验证，检查完整输入尺寸、权重加载、梯度、显存及分类头保存读取。通过后立即开始该模型的正式训练。公共训练入口另以小型模型验证中断恢复，不做额外的调参训练。
 
+单 batch 没有用于校准 AMP 缩放值的前置训练批次，短检查使用保守的初始 scale 1024，以免将默认 scale 65536 的首次溢出误判为模型失败。正式训练仍使用原来的自适应 GradScaler，训练参数和已完成结果不变。
+
 权重也可以后台分批准备，使用 `--weights-manifest` 指定包含全部官方 URL、最终路径和已校验 SHA-256 的 `staging` 清单。队列在首次使用某个模型前等待其文件就绪，严格核对摘要，再做上述短检查；不会替换预训练来源。这样已就绪的模型可先训练，其他权重传输继续进行。某个权重等待超过两小时会暂停并报告错误。
 
 队列按 backbone → 数据集排序：先在两个数据集完成 R3D-18 seed 42，再依次完成其余模型 seed 42。各任务显式传递数据路径、backbone、协议和 seed。
@@ -77,13 +79,14 @@ python breast-ultrasound/train.py --dataset whbus --backbone mvit_v2_s --protoco
 | `preflight.json`、`preflights/` | 逐模型的单 batch 检查、两套数据指纹和显存占用；全部检查结束前标记 partial |
 | `launcher.json` | 服务器启动命令、PID、代码提交与快照路径 |
 | `plan.json` | 全部任务、代码摘要、权重摘要及不可变计划身份 |
+| `plan_history/` | 兼容控制器或短检查更新前的完整计划记录 |
 | `status.json` | 当前任务/PID、完成数、各任务状态；失败时暂停队列 |
 | `logs/<dataset>__<backbone>__seed<seed>.log` | 每个任务的独立训练日志 |
 | `results.json`、`results.csv`、`runs.csv` | 每个 run 完成后自动更新的汇总及逐视频复算后的指标 |
 
 服务器启动使用已提交代码的独立快照；后续更新项目工作树不会改变队列运行的代码。控制器和训练子进程在 Linux 共享队列锁，防止控制器意外退出后重复启动并行任务。
 
-恢复时使用 `launcher.json` 中同一份快照、同一个命令。队列跳过已完成且核验通过的 run，为未完成且存在 `last.pt` 的 run 自动添加 `--resume`，其余任务独立初始化。改变计划、权重或代码摘要会拒绝续接；需要新建实验组，而非混入原结果。失败不会自动降低某一个模型的 batch size 或更换预训练来源。
+恢复时使用 `launcher.json` 中记录的快照和命令。队列跳过已完成且核验通过的 run，为未完成且存在 `last.pt` 的 run 自动添加 `--resume`，其余任务独立初始化。改变训练代码、训练配置、任务计划或权重会拒绝续接；仅控制器或短检查逻辑的兼容修复可归档旧计划后继续，并保留原检查的来源记录。失败不会自动降低某一个模型的 batch size 或更换预训练来源。
 
 仅重新汇总已完成结果：
 

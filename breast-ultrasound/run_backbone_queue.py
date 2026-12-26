@@ -20,6 +20,16 @@ from prepare_backbones import file_sha256
 
 HERE = Path(__file__).resolve().parent
 METRICS = ("auc", "accuracy", "macro_f1", "balanced_accuracy", "sensitivity", "specificity")
+TRAINING_CODE_FILES = ("train.py", "dataset.py", "models.py", "training_config.py", "backbone_specs.py",
+                       "configs/backbone_v1.json", "configs/whbus_v1.json")
+
+
+def compatible_training_plan(previous, current):
+    """Controller/check fixes may resume; training, task or weight changes may not."""
+    if any(previous.get(key) != current.get(key) for key in ("protocol", "jobs", "device", "weights_sha256")):
+        return False
+    before, after = previous.get("code_files", {}), current.get("code_files", {})
+    return all(name in before and name in after and before[name] == after[name] for name in TRAINING_CODE_FILES)
 
 
 def utc_now():
@@ -212,8 +222,24 @@ def main(argv=None):
     plan["identity"] = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
     with queue_lock(project / "breast-ultrasound/runs/.backbone_v1_queue.lock", runtime / "status.json") as lock:
         plan_path = runtime / "plan.json"
-        if plan_path.exists() and json.loads(plan_path.read_text())["identity"] != plan["identity"]:
-            raise ValueError("Queue code, weights or planned experiments changed; use a separate runtime for a new study.")
+        if plan_path.exists():
+            previous = json.loads(plan_path.read_text())
+            if previous["identity"] != plan["identity"]:
+                if not compatible_training_plan(previous, plan):
+                    raise ValueError("Training code, weights or planned experiments changed; use a separate runtime for a new study.")
+                history_path = runtime / "plan_history" / (previous["identity"] + ".json")
+                if history_path.exists() and json.loads(history_path.read_text()) != previous:
+                    raise ValueError("A different archived plan already exists.")
+                write_json(history_path, previous)
+                plan["previous_plan_identity"] = previous["identity"]
+                for path in (runtime / "preflights").glob("*.json"):
+                    report = json.loads(path.read_text())
+                    if report.get("status") == "passed" and report.get("plan_identity") == previous["identity"]:
+                        report.setdefault("plan_identity_history", []).append(previous["identity"])
+                        report["plan_identity"] = plan["identity"]
+                        write_json(path, report)
+            elif previous.get("previous_plan_identity"):
+                plan["previous_plan_identity"] = previous["previous_plan_identity"]
         write_json(plan_path, plan)
         status = {"status": "running", "pid": os.getpid(), "started_utc": utc_now(),
                   "plan_identity": plan["identity"], "planned_runs": len(jobs), "completed_runs": 0,

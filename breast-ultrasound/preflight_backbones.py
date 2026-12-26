@@ -14,7 +14,7 @@ from torch.utils.data import DataLoader, Subset
 from backbone_specs import BACKBONES, OFFICIAL_FINGERPRINTS, backbone_spec
 from dataset import load_datasets
 from models import build_backbone, classifier_module
-from train import create_optimizer, create_scaler, run_epoch, seed_everything, write_json
+from train import create_optimizer, run_epoch, seed_everything, write_json
 from training_config import training_defaults
 
 
@@ -68,7 +68,12 @@ def main(argv=None):
         model = build_backbone(name, weights_path=weights["weights"][name]["path"],
                                dropout=config["dropout"], num_frames=16).to(device)
         optimizer = create_optimizer(model, config)
-        scaler = create_scaler(True)
+        # A one-batch check has no calibration batches for GradScaler's default 65536 scale.
+        # Use a conservative check-only scale; formal training keeps its normal adaptive scaler.
+        if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
+            scaler = torch.amp.GradScaler("cuda", init_scale=1024.0)
+        else:
+            scaler = torch.cuda.amp.GradScaler(init_scale=1024.0)
         torch.cuda.reset_peak_memory_stats(device)
         training_metrics, _ = run_epoch(model, balanced_batch(data["whbus"][0]), device, optimizer, scaler,
                                         label_smoothing=config["label_smoothing"], gradient_clip_norm=1.0)
@@ -89,6 +94,7 @@ def main(argv=None):
                                  "input_shape": [4, 3, 16, 224, 224], "train_loss": training_metrics["loss"],
                                  "validation_loss": validation_metrics["loss"], "validation_predictions": len(rows),
                                  "parameters": sum(parameter.numel() for parameter in model.parameters()),
+                                 "amp_initial_scale": 1024.0, "amp_scale_after_step": scaler.get_scale(),
                                  "peak_allocated_gib": torch.cuda.max_memory_allocated(device) / 2**30,
                                  "seconds": time.monotonic() - started})
         write_json(report_path, report)
