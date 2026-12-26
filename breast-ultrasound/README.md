@@ -21,9 +21,9 @@
 
 [dataset.py](dataset.py) 按官方训练、验证清单，以一个视频为一个样本，标签固定为 `benign=0`、`malignant=1`。MICCAI-BUV 使用 COCO JSON 中的帧路径确定视频归属，从 `rawframes/` 读取完整视频。WHBUS 使用 `tsm_train.txt` 和 `tsm_val.txt`，将清单里的作者绝对路径映射到实际解压位置。
 
-WHBUS 新实验使用 [whbus_v1 固定训练协议](whbus/TRAINING.md)，分段采样 32 帧；MICCAI-BUV 保持原来的 16 帧设置。训练时在每段内随机取帧，验证时取段中间帧，短视频通过重复采样组成固定长度输入。帧转为 RGB，模型输入为 112×112，训练增强在同一 clip 内保持一致。
+WHBUS 默认使用 [训练配置最终版](configs/whbus_final.json)，输入为 32 帧、224×224。MICCAI-BUV 的默认输入为 16 帧、112×112。训练在每段内随机取帧，验证取段中间帧。帧转为 RGB，同一 clip 使用一致的增强。
 
-[models.py](models.py) 保留默认 **R3D-18**，并支持上述六种 backbone，统一输入 `[B,3,T,H,W]`、输出两个类别分数。`--backbone` 选择模型；本组显式使用 `--protocol backbone_v1`。历史入口和检查点保持兼容。[Torchvision 模型说明](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.video.r3d_18.html)
+[models.py](models.py) 支持上述六种 backbone，统一输入 `[B,3,T,H,W]`、输出两个类别分数。WHBUS 最终配置默认使用 TSM-ResNet50，MICCAI-BUV 默认使用 R3D-18。主干对比使用 `--protocol backbone_v1`。[Torchvision 模型说明](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.video.r3d_18.html)
 
 ## 检查数据
 
@@ -58,7 +58,7 @@ python breast-ultrasound/train.py --dataset miccai-buv --device cuda:0
 python breast-ultrasound/train.py --dataset whbus --device cuda:0
 ```
 
-每条训练命令独立运行。WHBUS 自动使用 [configs/whbus_v1.json](configs/whbus_v1.json)：32 帧、batch size 8、主干/分类头学习率 `1e-5`/`1e-4`、5 轮预热与余弦衰减、适度正则化，最多 60 轮并支持早停。后续正式 WHBUS 比较固定使用 seeds 42、43、44，详细规则与命令见 [WHBUS 训练协议](whbus/TRAINING.md)。
+WHBUS 默认读取 [训练配置最终版](configs/whbus_final.json)。该配置使用 TSM-ResNet50、32 帧、224×224、batch 4 和验证 ACC 选模。学习率字段目前为三折实验的对照档，详见 [WHBUS 学习率实验](whbus/README.md#学习率实验)。历史配置可用 `--protocol whbus_v1` 指定。
 
 MICCAI-BUV 保持原有设置：50 轮、batch size 4、AdamW、学习率和权重衰减各 `1e-4`、余弦学习率衰减、seed 42。CUDA 训练启用 AMP，验证使用 FP32。通过验证 AUC 选模，再按 Macro-F1 和验证损失破同分。验证集只含一个类别时，AUC 保存为 `null`，选模继续比较 Macro-F1 和损失。
 
@@ -66,7 +66,7 @@ MICCAI-BUV 保持原有设置：50 轮、batch size 4、AdamW、学习率和权�
 
 ## 输出与续训
 
-默认输出分别位于 `breast-ultrasound/runs/miccai-buv/r3d18_seed42/` 和 `breast-ultrasound/runs/whbus/whbus_v1/r3d18_seed42/`，可通过 `--output` 指定目录。旧 WHBUS 基线仍位于 `breast-ultrasound/runs/whbus/r3d18_seed42/`。
+MICCAI-BUV 默认输出位于 `breast-ultrasound/runs/miccai-buv/r3d18_seed42/`。WHBUS 最终配置默认输出位于 `breast-ultrasound/runs/whbus/whbus_final/tsm_resnet50_seed42/`。可用 `--output` 指定目录。
 
 | 文件 | 内容 |
 | --- | --- |

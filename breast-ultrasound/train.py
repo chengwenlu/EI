@@ -25,8 +25,8 @@ from backbone_specs import BACKBONES, OFFICIAL_FINGERPRINTS, backbone_spec
 from evidence_pooling import POOLING
 from models import build_backbone, build_resnet3d, cached_weights_path, classifier_module
 from prepare_backbones import file_sha256
-from training_config import (IMMUTABLE_SETTINGS, WHBUS_INPUT_PROTOCOL, default_output, training_defaults,
-                             whbus_input_output)
+from training_config import (IMMUTABLE_SETTINGS, WHBUS_CV_PROTOCOLS, WHBUS_FINAL_PROTOCOL, WHBUS_INPUT_PROTOCOL,
+                             default_output, training_defaults, whbus_input_output, whbus_lr_output)
 from whbus_folds import FOLDS, make_fold_datasets
 
 
@@ -374,13 +374,21 @@ def train(config, train_data, val_data, audit, resume=False):
         print(f"Training completed. Best epoch {best_epoch}. Outputs: {output}", flush=True)
 
 
+def whbus_fold_output(config):
+    directory = HERE / "runs/whbus" / config["protocol"]
+    if config["protocol"] == WHBUS_INPUT_PROTOCOL:
+        return whbus_input_output(directory, config["num_frames"], config["image_size"], config["fold"], config["seed"])
+    return whbus_lr_output(directory, config["learning_rate"], config["fold"], config["seed"])
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, choices=tuple(DATASET_FOLDERS))
     parser.add_argument("--backbone", choices=BACKBONES)
     parser.add_argument("--pooling", choices=POOLING, help="Optional MC3-18 readout for the pooling ablation")
-    parser.add_argument("--protocol", choices=("legacy", "whbus_v1", "backbone_v1", WHBUS_INPUT_PROTOCOL))
-    parser.add_argument("--fold-manifest", type=Path, help="Pinned WHBUS training-fold manifest for the input study")
+    parser.add_argument("--protocol", choices=("legacy", "whbus_v1", "backbone_v1", WHBUS_FINAL_PROTOCOL,
+                                               *WHBUS_CV_PROTOCOLS))
+    parser.add_argument("--fold-manifest", type=Path, help="Pinned WHBUS training-fold manifest for a three-fold study")
     parser.add_argument("--fold", type=int, choices=FOLDS)
     parser.add_argument("--data-root", type=Path, help="Extracted dataset or download directory")
     parser.add_argument("--frames-root", type=Path, help="Override the directory containing benign/ and malignant/")
@@ -405,24 +413,31 @@ def parse_args(argv=None):
     parser.add_argument("--check-data", action="store_true", help="Validate extracted files and print split counts")
     parser.add_argument("--print-config", action="store_true", help="Print resolved settings without opening data or building a model")
     args = parser.parse_args(argv)
-    if args.protocol == "whbus_v1" and args.dataset != "whbus":
-        parser.error("whbus_v1 is exclusively for WHBUS.")
+    if args.dataset != "whbus" and args.protocol in ("whbus_v1", WHBUS_FINAL_PROTOCOL, *WHBUS_CV_PROTOCOLS):
+        parser.error(f"{args.protocol} is exclusively for WHBUS.")
     saved = {}
     output = args.output
-    protocol_hint = args.protocol or ("backbone_v1" if args.backbone and args.backbone != "r3d18" else None)
+    protocol_hint = args.protocol
+    if (protocol_hint is None and args.backbone not in (None, "r3d18")
+            and args.backbone != training_defaults(args.dataset)["backbone"]):
+        protocol_hint = "backbone_v1"
     if args.resume:
-        if output is None and protocol_hint == WHBUS_INPUT_PROTOCOL and args.fold is not None:
-            output = whbus_input_output(HERE / "runs/whbus" / WHBUS_INPUT_PROTOCOL,
-                                        args.num_frames if args.num_frames is not None else 16,
-                                        args.image_size if args.image_size is not None else 224,
-                                        args.fold, args.seed if args.seed is not None else 42)
+        if output is None and protocol_hint in WHBUS_CV_PROTOCOLS and args.fold is not None:
+            prior = training_defaults(args.dataset, protocol_hint)
+            for key in ("num_frames", "image_size", "learning_rate", "seed"):
+                value = getattr(args, key)
+                if value is not None:
+                    prior[key] = value
+            output = whbus_fold_output(dict(prior, fold=args.fold))
         output = output or default_output(args.dataset, args.seed if args.seed is not None else 42,
-                                           protocol_hint, args.backbone or "r3d18", args.pooling or "mean")
+                                           protocol_hint, args.backbone, args.pooling or "mean")
         saved_path = output / "config.json"
         if not saved_path.is_file() and args.output is None and args.protocol is None and not args.backbone and not args.pooling:
-            historical = default_output(args.dataset, args.seed if args.seed is not None else 42, "legacy")
-            if (historical / "config.json").is_file():
-                output, saved_path = historical, historical / "config.json"
+            for old_protocol in (("whbus_v1", "legacy") if args.dataset == "whbus" else ("legacy",)):
+                historical = default_output(args.dataset, args.seed if args.seed is not None else 42, old_protocol)
+                if (historical / "config.json").is_file():
+                    output, saved_path = historical, historical / "config.json"
+                    break
         try:
             saved = json.loads(saved_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -436,7 +451,7 @@ def parse_args(argv=None):
         parser.error(str(exc))
     config.update(saved)
     config["backbone"] = args.backbone or config["backbone"]
-    config["pooling"] = args.pooling or saved.get("pooling", "mean")
+    config["pooling"] = args.pooling or config["pooling"]
     if config["pooling"] not in POOLING or (config["pooling"] != "mean" and
                                            (config["backbone"] != "mc3_18" or protocol != "backbone_v1")):
         parser.error("Non-default pooling requires --backbone mc3_18 --protocol backbone_v1.")
@@ -473,16 +488,15 @@ def parse_args(argv=None):
         config[key] = str(Path(value).resolve()) if value else None
     fold = args.fold if args.fold is not None else saved.get("fold")
     fold_manifest = args.fold_manifest or saved.get("fold_manifest")
-    if config["protocol"] == WHBUS_INPUT_PROTOCOL:
+    if config["protocol"] in WHBUS_CV_PROTOCOLS:
         if fold not in FOLDS or not fold_manifest:
-            parser.error(f"{WHBUS_INPUT_PROTOCOL} requires --fold and --fold-manifest.")
+            parser.error(f"{config['protocol']} requires --fold and --fold-manifest.")
         if config["backbone"] != "tsm_resnet50" or config["selection_metric"] != "accuracy":
-            parser.error(f"{WHBUS_INPUT_PROTOCOL} uses TSM-ResNet50 and selects by validation accuracy.")
+            parser.error(f"{config['protocol']} uses TSM-ResNet50 and selects by validation accuracy.")
         config.update(fold=fold, fold_manifest=str(Path(fold_manifest).resolve()))
-        output = output or whbus_input_output(HERE / "runs/whbus" / WHBUS_INPUT_PROTOCOL, config["num_frames"],
-                                              config["image_size"], fold, config["seed"])
+        output = output or whbus_fold_output(config)
     elif fold is not None or fold_manifest:
-        parser.error(f"--fold and --fold-manifest require --protocol {WHBUS_INPUT_PROTOCOL}.")
+        parser.error("--fold and --fold-manifest require a WHBUS cross-validation protocol.")
     config["output"] = str((output or default_output(args.dataset, config["seed"], config["protocol"],
                                                      config["backbone"], config["pooling"])).resolve())
     config["device"] = ("cuda:0" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
@@ -500,10 +514,11 @@ def load_training_data(config):
     training, validation, audit = load_datasets(config["dataset"], config["data_root"], config["num_frames"],
                                                config["image_size"], config["seed"], config["frames_root"],
                                                config["augmentation"], config["normalization"])
-    if config["protocol"] == WHBUS_INPUT_PROTOCOL:
+    if config["protocol"] in WHBUS_CV_PROTOCOLS:
         return make_fold_datasets(training, audit, config)
-    if config["protocol"] == "backbone_v1" and audit["fingerprint"] != OFFICIAL_FINGERPRINTS[config["dataset"]]:
-        raise ValueError("backbone_v1 requires the audited publisher split, corrected labels and complete frame lists.")
+    if (config["protocol"] in ("backbone_v1", WHBUS_FINAL_PROTOCOL)
+            and audit["fingerprint"] != OFFICIAL_FINGERPRINTS[config["dataset"]]):
+        raise ValueError("This protocol requires the audited publisher split, corrected labels and complete frame lists.")
     return training, validation, audit
 
 

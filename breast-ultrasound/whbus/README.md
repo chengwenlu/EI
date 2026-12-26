@@ -4,9 +4,27 @@
 
 下载入口相对于本目录为 [../../download_whbus.py](../../download_whbus.py)。该入口包含 ZIP 校验及两个官方清单的格式校验。
 
-历史 WHBUS 基线使用 [whbus_v1 训练协议](TRAINING.md)。新一轮输入配置选择使用 [TSM-ResNet50 三折实验](INPUT_STUDY.md)。
+**WHBUS 训练配置最终版**保存在 [whbus_final.json](../configs/whbus_final.json)。根据 [TSM-ResNet50 输入三折实验](INPUT_STUDY.md)，确定使用 **32 帧、224×224、batch 4**。每轮按验证 ACC 选模。历史 WHBUS 基线见 [whbus_v1 训练协议](TRAINING.md)。
 
 whbus_v1 的三个 seed 已完成：平均 AUC 为 88.33% ± 2.28%，准确率为 76.58% ± 5.63%。新配置的综合表现与比较限制见 [三 seed 结果评估](results_whbus_v1.md)。
+
+## 学习率实验
+
+固定最终版的输入、训练参数与 ACC 规则，对比三档主干和分类头峰值学习率。三折划分和 seed 42 沿用输入实验。对照档复用已完成的三折，低档、高档各新增三项训练。
+
+| 档位 | 主干学习率 | 分类头学习率 |
+| --- | ---: | ---: |
+| 低 | 5e-6 | 5e-5 |
+| 对照 | 1e-5 | 1e-4 |
+| 高 | 3e-5 | 3e-4 |
+
+实验按三折平均 ACC 排序，同分比较 Macro-F1、AUC。完全相同时沿用对照档。最终版文件中的学习率当前是对照值，待三折比较完成后确认。
+
+```bash
+python -u breast-ultrasound/run_whbus_lr_cv.py --devices 2 3 0 1 --parallel 2 --code-commit "$(git rev-parse HEAD)"
+```
+
+队列在空闲 GPU 上最多并行跑两项。进度和结果分别记录在 `breast-ultrasound/artifacts/whbus_lr_v1/status.json` 和同目录的 `lr_results.csv`。新检查点位于 `breast-ultrasound/runs/whbus/whbus_lr_v1/`。
 
 ## 解压后的格式
 

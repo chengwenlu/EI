@@ -8,7 +8,10 @@ from backbone_specs import KINETICS_NORMALIZATION
 
 
 HERE = Path(__file__).resolve().parent
+WHBUS_FINAL_PROTOCOL = "whbus_final"
 WHBUS_INPUT_PROTOCOL = "whbus_input_v1"
+WHBUS_LR_PROTOCOL = "whbus_lr_v1"
+WHBUS_CV_PROTOCOLS = (WHBUS_INPUT_PROTOCOL, WHBUS_LR_PROTOCOL)
 WHBUS_FOLD_PROTOCOL = "whbus_official_train_stratified_3fold"
 LEGACY_AUGMENTATION = {"horizontal_flip": 0.5, "brightness": 0.1, "contrast": 0.1,
                        "rotation_degrees": 0.0, "crop_scale_min": 1.0}
@@ -30,30 +33,36 @@ IMMUTABLE_SETTINGS = tuple(key for key in LEGACY_DEFAULTS if key not in ("num_wo
 def training_defaults(dataset, protocol=None):
     if dataset not in ("whbus", "miccai-buv"):
         raise ValueError(f"Unknown dataset: {dataset}")
-    protocol = protocol or ("whbus_v1" if dataset == "whbus" else "legacy")
-    if protocol == WHBUS_INPUT_PROTOCOL:
+    protocol = protocol or (WHBUS_FINAL_PROTOCOL if dataset == "whbus" else "legacy")
+    if protocol in WHBUS_CV_PROTOCOLS:
         if dataset != "whbus":
-            raise ValueError(f"{WHBUS_INPUT_PROTOCOL} is exclusively for WHBUS.")
-        config = training_defaults(dataset, "backbone_v1")
+            raise ValueError(f"{protocol} is exclusively for WHBUS.")
+        source = "backbone_v1" if protocol == WHBUS_INPUT_PROTOCOL else WHBUS_FINAL_PROTOCOL
+        config = training_defaults(dataset, source)
         config.update(protocol=protocol, backbone="tsm_resnet50", selection_metric="accuracy",
                       split_protocol=WHBUS_FOLD_PROTOCOL)
         return config
     config = deepcopy(LEGACY_DEFAULTS)
-    if protocol in ("whbus_v1", "backbone_v1"):
-        if protocol == "whbus_v1" and dataset != "whbus":
-            raise ValueError("whbus_v1 is exclusively for WHBUS.")
+    if protocol in ("whbus_v1", "backbone_v1", WHBUS_FINAL_PROTOCOL):
+        if protocol != "backbone_v1" and dataset != "whbus":
+            raise ValueError(f"{protocol} is exclusively for WHBUS.")
         saved = json.loads((HERE / "configs" / f"{protocol}.json").read_text(encoding="utf-8"))
         supported = saved.pop("dataset")
         if saved.pop("schema_version") != 1 or supported not in (dataset, "both"):
             raise ValueError("Invalid training protocol file.")
+        if protocol == WHBUS_FINAL_PROTOCOL:
+            saved.pop("input_selection")
+            saved.pop("learning_rate_status")
         config.update(saved)
     elif protocol != "legacy":
         raise ValueError(f"Unknown training protocol: {protocol}")
     return config
 
 
-def default_output(dataset, seed=42, protocol=None, backbone="r3d18", pooling="mean"):
-    protocol = protocol or training_defaults(dataset)["protocol"]
+def default_output(dataset, seed=42, protocol=None, backbone=None, pooling="mean"):
+    defaults = training_defaults(dataset, protocol)
+    protocol = defaults["protocol"]
+    backbone = backbone or defaults["backbone"]
     parent = HERE / "runs" / dataset
     if pooling != "mean":
         return parent / "pooling_v1" / f"{backbone}_{pooling}_seed{seed}"
@@ -64,3 +73,7 @@ def default_output(dataset, seed=42, protocol=None, backbone="r3d18", pooling="m
 
 def whbus_input_output(protocol_dir, num_frames, image_size, fold, seed):
     return protocol_dir / f"t{num_frames}_s{image_size}" / f"fold{fold}_seed{seed}"
+
+
+def whbus_lr_output(protocol_dir, learning_rate, fold, seed):
+    return protocol_dir / f"head_lr{learning_rate:g}" / f"fold{fold}_seed{seed}"

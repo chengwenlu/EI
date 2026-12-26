@@ -15,15 +15,20 @@ from test_training import arguments, tiny_resnet_replacement
 
 def test_whbus_defaults_are_separate_from_miccai_and_legacy(capsys):
     _, _, whbus = train.parse_args(["--dataset", "whbus", "--device", "cpu"])
+    _, _, historical = train.parse_args(["--dataset", "whbus", "--protocol", "whbus_v1", "--device", "cpu"])
     _, _, miccai = train.parse_args(["--dataset", "miccai-buv", "--device", "cpu"])
-    assert whbus["protocol"] == "whbus_v1" and whbus["num_frames"] == 32 and whbus["batch_size"] == 8
+    assert (whbus["protocol"], whbus["backbone"], whbus["selection_metric"]) == (
+        "whbus_final", "tsm_resnet50", "accuracy")
+    assert (whbus["num_frames"], whbus["image_size"], whbus["batch_size"]) == (32, 224, 4)
     assert whbus["protocol_overrides"] == []
-    assert "whbus_v1" in whbus["output"]
+    assert "whbus_final" in whbus["output"] and "tsm_resnet50_seed42" in whbus["output"]
+    assert (historical["num_frames"], historical["image_size"], historical["batch_size"]) == (32, 112, 8)
+    assert historical["selection_metric"] == "auc" and "whbus_v1" in historical["output"]
     assert miccai["protocol"] == "legacy" and miccai["num_frames"] == 16 and miccai["batch_size"] == 4
     assert miccai["augmentation"] == LEGACY_DEFAULTS["augmentation"]
     assert miccai["weight_decay"] == 1e-4 and miccai["epochs"] == 50
     train.main(["--dataset", "whbus", "--device", "cpu", "--print-config"])
-    assert json.loads(capsys.readouterr().out)["protocol"] == "whbus_v1"
+    assert json.loads(capsys.readouterr().out)["protocol"] == "whbus_final"
     with pytest.raises(SystemExit):
         train.parse_args(["--dataset", "miccai-buv", "--protocol", "whbus_v1"])
 

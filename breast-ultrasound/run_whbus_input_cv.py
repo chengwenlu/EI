@@ -46,12 +46,26 @@ def pinned_weights(project):
     return weights
 
 
+def expected_settings(job):
+    config = training_defaults("whbus", job.get("protocol", WHBUS_INPUT_PROTOCOL))
+    config.update(dataset="whbus", seed=job.get("seed", SEED), fold=job["fold"], num_frames=job["num_frames"],
+                  image_size=job["image_size"], normalization=backbone_spec(BACKBONE)["normalization"])
+    if "learning_rate" in job:
+        config["learning_rate"] = job["learning_rate"]
+    return config
+
+
 def training_args(project, job, manifest, weights):
-    return ["--dataset", "whbus", "--protocol", WHBUS_INPUT_PROTOCOL, "--backbone", BACKBONE,
-            "--data-root", str(project / "dataset/WHBUS"), "--weights-path", str(weights), "--seed", str(SEED),
-            "--fold-manifest", str(manifest), "--fold", str(job["fold"]), "--num-frames", str(job["num_frames"]),
-            "--image-size", str(job["image_size"]), "--batch-size", "4", "--selection-metric", "accuracy",
+    config = expected_settings(job)
+    args = ["--dataset", "whbus", "--protocol", config["protocol"], "--backbone", BACKBONE,
+            "--data-root", str(project / "dataset/WHBUS"), "--weights-path", str(weights),
+            "--seed", str(config["seed"]), "--fold-manifest", str(manifest), "--fold", str(job["fold"]),
+            "--num-frames", str(job["num_frames"]), "--image-size", str(job["image_size"]),
+            "--batch-size", str(config["batch_size"]), "--selection-metric", config["selection_metric"],
             "--output", job["output"]]
+    if "learning_rate" in job:
+        args += ["--learning-rate", str(config["learning_rate"])]
+    return args
 
 
 def prepare_folds(project, manifest):
@@ -73,9 +87,7 @@ def read_result(job):
     summary = json.loads(path.read_text(encoding="utf-8"))
     if summary["status"] != "completed":
         return None
-    reference = training_defaults("whbus", WHBUS_INPUT_PROTOCOL)
-    reference.update(dataset="whbus", seed=SEED, fold=job["fold"], num_frames=job["num_frames"],
-                     image_size=job["image_size"], normalization=backbone_spec(BACKBONE)["normalization"])
+    reference = expected_settings(job)
     if any(summary["config"].get(key) != value for key, value in reference.items()):
         raise ValueError(f"Unexpected training settings: {output}")
     metadata = json.loads((output / "model.json").read_text(encoding="utf-8"))
@@ -99,6 +111,15 @@ def read_result(job):
                 **verify_predictions(job, summary), output=str(output))
 
 
+def summarize_fold_metrics(group):
+    result = {}
+    for metric in METRICS:
+        values = [run[metric] for run in group]
+        result[f"{metric}_mean"] = mean(values)
+        result[f"{metric}_std"] = stdev(values) if len(values) > 1 else None
+    return result
+
+
 def report(jobs, runtime):
     done = {}
     for job in jobs:
@@ -112,10 +133,7 @@ def report(jobs, runtime):
             continue
         row = dict(input=group[0]["input"], num_frames=frames, image_size=size, completed_folds=len(group),
                    planned_folds=len(FOLDS))
-        for metric in METRICS:
-            values = [run[metric] for run in group]
-            row[f"{metric}_mean"] = mean(values)
-            row[f"{metric}_std"] = stdev(values) if len(values) > 1 else None
+        row.update(summarize_fold_metrics(group))
         groups.append(row)
     groups.sort(key=lambda r: (-r["completed_folds"], -r["accuracy_mean"], -r["macro_f1_mean"], -r["auc_mean"],
                                r["num_frames"] * r["image_size"] ** 2))
@@ -126,20 +144,23 @@ def report(jobs, runtime):
     return done
 
 
-def idle_gpu_uuids(indices):
+def idle_gpu_uuids(indices, *, require_all=True):
     listed = subprocess.check_output(
         ["nvidia-smi", "--query-gpu=index,uuid,memory.used", "--format=csv,noheader,nounits"], text=True)
     compute = subprocess.check_output(
         ["nvidia-smi", "--query-compute-apps=gpu_uuid", "--format=csv,noheader"], text=True)
     occupied = {line.strip() for line in compute.splitlines()}
-    available = {}
+    available, installed = {}, set()
     for line in listed.splitlines():
         index, uuid, used = (part.strip() for part in line.split(","))
+        installed.add(int(index))
         if int(used) < 100 and uuid not in occupied:
             available[int(index)] = uuid
-    if any(index not in available for index in indices):
-        raise RuntimeError(f"Requested GPU is missing or occupied. Idle GPU indices: {sorted(available)}.")
-    return {index: available[index] for index in indices}
+    if not set(indices) <= installed:
+        raise ValueError(f"GPU indices on this host: {sorted(installed)}.")
+    if require_all and not set(indices) <= available.keys():
+        raise RuntimeError(f"Requested GPU is occupied. Idle GPU indices: {sorted(available)}.")
+    return {index: available[index] for index in indices if index in available}
 
 
 def run_lanes(project, jobs, runtime, fold_path, weights, device_locks, controller, status):
