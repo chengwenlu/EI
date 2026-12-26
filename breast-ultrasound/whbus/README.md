@@ -4,7 +4,7 @@
 
 下载入口相对于本目录为 [../../download_whbus.py](../../download_whbus.py)。该入口包含 ZIP 校验及两个官方清单的格式校验。
 
-后续 WHBUS 实验固定使用 [whbus_v1 训练协议](TRAINING.md)及其[参数文件](../configs/whbus_v1.json)。新实验使用独立输出目录，旧结果继续保留。
+历史 WHBUS 基线使用 [whbus_v1 训练协议](TRAINING.md)。新一轮输入配置选择使用 [TSM-ResNet50 三折实验](INPUT_STUDY.md)。
 
 whbus_v1 的三个 seed 已完成：平均 AUC 为 88.33% ± 2.28%，准确率为 76.58% ± 5.63%。新配置的综合表现与比较限制见 [三 seed 结果评估](results_whbus_v1.md)。
 

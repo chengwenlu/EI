@@ -275,17 +275,20 @@ def load_datasets(name, root, num_frames=16, image_size=112, seed=42, frames_roo
     overlap = {row.sample_id for row in datasets["train"].records} & {row.sample_id for row in datasets["val"].records}
     if overlap:
         raise ValueError(f"Videos occur in both official splits: {sorted(overlap)}")
-    manifest = {"dataset": name, "classes": list(CLASSES), "splits": {
-        split: [asdict(record) for record in dataset.records] for split, dataset in datasets.items()}}
-    fingerprint = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("utf-8")).hexdigest()
-    counts = {split: {label: sum(record.target == index for record in dataset.records)
-                      for index, label in enumerate(CLASSES)} for split, dataset in datasets.items()}
+    fields = split_audit_fields(name, {split: dataset.records for split, dataset in datasets.items()})
     known_patient = {split: sorted({Path(record.sample_id).name for record in dataset.records}
                                   & MICCAI_MALIGNANT_VIDEOS) for split, dataset in datasets.items()}
-    audit = {"dataset": name, "root": str(root), "classes": list(CLASSES), "class_counts": counts,
-             "corrections": changes, "fingerprint": fingerprint,
-             "known_same_patient_videos": known_patient if name == "miccai-buv" else {},
-             "manifest": manifest}
+    audit = {"dataset": name, "root": str(root), "classes": list(CLASSES), "corrections": changes,
+             "known_same_patient_videos": known_patient if name == "miccai-buv" else {}, **fields}
     if name == "miccai-buv":
         audit["annotation_files"] = {split: str(path) for split, path in miccai_annotation_paths(root).items()}
     return datasets["train"], datasets["val"], audit
+
+
+def split_audit_fields(name, records_by_split):
+    manifest = {"dataset": name, "classes": list(CLASSES), "splits": {
+        split: [asdict(record) for record in records] for split, records in records_by_split.items()}}
+    fingerprint = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("utf-8")).hexdigest()
+    counts = {split: {label: sum(record.target == index for record in records)
+                      for index, label in enumerate(CLASSES)} for split, records in records_by_split.items()}
+    return {"class_counts": counts, "fingerprint": fingerprint, "manifest": manifest}

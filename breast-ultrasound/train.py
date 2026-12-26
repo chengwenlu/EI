@@ -1,4 +1,4 @@
-"""Train video backbones on the publisher's breast ultrasound train/val splits."""
+"""Train breast ultrasound video backbones on official splits or WHBUS training folds."""
 
 from __future__ import annotations
 
@@ -25,7 +25,9 @@ from backbone_specs import BACKBONES, OFFICIAL_FINGERPRINTS, backbone_spec
 from evidence_pooling import POOLING
 from models import build_backbone, build_resnet3d, cached_weights_path, classifier_module
 from prepare_backbones import file_sha256
-from training_config import IMMUTABLE_SETTINGS, default_output, training_defaults
+from training_config import (IMMUTABLE_SETTINGS, WHBUS_INPUT_PROTOCOL, default_output, training_defaults,
+                             whbus_input_output)
+from whbus_folds import FOLDS, make_fold_datasets
 
 
 HERE = Path(__file__).resolve().parent
@@ -163,8 +165,11 @@ def write_csv(path, rows):
     temporary.replace(path)
 
 
-def selection_score(metrics, metric):
+def selection_score(metrics, metric, accuracy_auc_tiebreak=True):
     primary = metrics[metric] if metrics[metric] is not None else -1.0
+    if metric == "accuracy" and accuracy_auc_tiebreak:
+        auc = metrics["auc"] if metrics["auc"] is not None else -1.0
+        return primary, metrics["macro_f1"], auc, -metrics["loss"]
     return primary, metrics["macro_f1"], -metrics["loss"]
 
 
@@ -294,6 +299,7 @@ def train(config, train_data, val_data, audit, resume=False):
         scaler = create_scaler(config["amp"] and device.type == "cuda")
         history, best_score, best_epoch, best_model, best_metrics, best_predictions = [], None, 0, None, None, None
         start_epoch = 1
+        accuracy_auc_tiebreak = True
         if checkpoint:
             model.load_state_dict(checkpoint["model"])
             optimizer.load_state_dict(checkpoint["optimizer"])
@@ -302,6 +308,9 @@ def train(config, train_data, val_data, audit, resume=False):
             restore_random_state(checkpoint["rng"])
             history = checkpoint["history"]
             best_score, best_epoch = checkpoint["best_score"], checkpoint["best_epoch"]
+            # Keep the comparison rule of an older run that explicitly selected by accuracy.
+            if config["selection_metric"] == "accuracy" and len(best_score) == 3:
+                accuracy_auc_tiebreak = False
             best_model, best_metrics = checkpoint["best_model"], checkpoint["best_metrics"]
             best_predictions = checkpoint["best_predictions"]
             start_epoch = checkpoint["epoch"] + 1
@@ -322,7 +331,7 @@ def train(config, train_data, val_data, audit, resume=False):
                                               label_smoothing=config["label_smoothing"],
                                               gradient_clip_norm=config["gradient_clip_norm"])
                 val_metrics, predictions = run_epoch(model, make_loader(val_data, config, False, epoch), device)
-                score = selection_score(val_metrics, config["selection_metric"])
+                score = selection_score(val_metrics, config["selection_metric"], accuracy_auc_tiebreak)
                 if best_score is None or score > tuple(best_score):
                     best_score, best_epoch, best_metrics, best_predictions = score, epoch, val_metrics, predictions
                     best_model = {name: value.detach().cpu().clone() for name, value in model.state_dict().items()}
@@ -370,8 +379,9 @@ def parse_args(argv=None):
     parser.add_argument("--dataset", required=True, choices=tuple(DATASET_FOLDERS))
     parser.add_argument("--backbone", choices=BACKBONES)
     parser.add_argument("--pooling", choices=POOLING, help="Optional MC3-18 readout for the pooling ablation")
-    parser.add_argument("--protocol", choices=("legacy", "whbus_v1", "backbone_v1"),
-                        help="Use backbone_v1 for the common 16-frame 224px multi-backbone comparison")
+    parser.add_argument("--protocol", choices=("legacy", "whbus_v1", "backbone_v1", WHBUS_INPUT_PROTOCOL))
+    parser.add_argument("--fold-manifest", type=Path, help="Pinned WHBUS training-fold manifest for the input study")
+    parser.add_argument("--fold", type=int, choices=FOLDS)
     parser.add_argument("--data-root", type=Path, help="Extracted dataset or download directory")
     parser.add_argument("--frames-root", type=Path, help="Override the directory containing benign/ and malignant/")
     parser.add_argument("--output", type=Path)
@@ -401,6 +411,11 @@ def parse_args(argv=None):
     output = args.output
     protocol_hint = args.protocol or ("backbone_v1" if args.backbone and args.backbone != "r3d18" else None)
     if args.resume:
+        if output is None and protocol_hint == WHBUS_INPUT_PROTOCOL and args.fold is not None:
+            output = whbus_input_output(HERE / "runs/whbus" / WHBUS_INPUT_PROTOCOL,
+                                        args.num_frames if args.num_frames is not None else 16,
+                                        args.image_size if args.image_size is not None else 224,
+                                        args.fold, args.seed if args.seed is not None else 42)
         output = output or default_output(args.dataset, args.seed if args.seed is not None else 42,
                                            protocol_hint, args.backbone or "r3d18", args.pooling or "mean")
         saved_path = output / "config.json"
@@ -420,7 +435,7 @@ def parse_args(argv=None):
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     config.update(saved)
-    config["backbone"] = args.backbone or saved.get("backbone", "r3d18")
+    config["backbone"] = args.backbone or config["backbone"]
     config["pooling"] = args.pooling or saved.get("pooling", "mean")
     if config["pooling"] not in POOLING or (config["pooling"] != "mean" and
                                            (config["backbone"] != "mc3_18" or protocol != "backbone_v1")):
@@ -456,6 +471,18 @@ def parse_args(argv=None):
     for key in ("frames_root", "weights_path"):
         value = getattr(args, key) or saved.get(key)
         config[key] = str(Path(value).resolve()) if value else None
+    fold = args.fold if args.fold is not None else saved.get("fold")
+    fold_manifest = args.fold_manifest or saved.get("fold_manifest")
+    if config["protocol"] == WHBUS_INPUT_PROTOCOL:
+        if fold not in FOLDS or not fold_manifest:
+            parser.error(f"{WHBUS_INPUT_PROTOCOL} requires --fold and --fold-manifest.")
+        if config["backbone"] != "tsm_resnet50" or config["selection_metric"] != "accuracy":
+            parser.error(f"{WHBUS_INPUT_PROTOCOL} uses TSM-ResNet50 and selects by validation accuracy.")
+        config.update(fold=fold, fold_manifest=str(Path(fold_manifest).resolve()))
+        output = output or whbus_input_output(HERE / "runs/whbus" / WHBUS_INPUT_PROTOCOL, config["num_frames"],
+                                              config["image_size"], fold, config["seed"])
+    elif fold is not None or fold_manifest:
+        parser.error(f"--fold and --fold-manifest require --protocol {WHBUS_INPUT_PROTOCOL}.")
     config["output"] = str((output or default_output(args.dataset, config["seed"], config["protocol"],
                                                      config["backbone"], config["pooling"])).resolve())
     config["device"] = ("cuda:0" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
@@ -469,18 +496,26 @@ def parse_args(argv=None):
     return parser, args, config
 
 
+def load_training_data(config):
+    training, validation, audit = load_datasets(config["dataset"], config["data_root"], config["num_frames"],
+                                               config["image_size"], config["seed"], config["frames_root"],
+                                               config["augmentation"], config["normalization"])
+    if config["protocol"] == WHBUS_INPUT_PROTOCOL:
+        return make_fold_datasets(training, audit, config)
+    if config["protocol"] == "backbone_v1" and audit["fingerprint"] != OFFICIAL_FINGERPRINTS[config["dataset"]]:
+        raise ValueError("backbone_v1 requires the audited publisher split, corrected labels and complete frame lists.")
+    return training, validation, audit
+
+
 def main(argv=None):
     parser, args, config = parse_args(argv)
     if args.print_config:
         print(json.dumps(config, indent=2, ensure_ascii=False), flush=True)
         return
     try:
-        train_data, val_data, audit = load_datasets(config["dataset"], config["data_root"], config["num_frames"],
-                                                   config["image_size"], config["seed"], config["frames_root"], config["augmentation"],
-                                                   config["normalization"])
-        if config["protocol"] == "backbone_v1" and audit["fingerprint"] != OFFICIAL_FINGERPRINTS[config["dataset"]]:
-            raise ValueError("backbone_v1 requires the audited publisher split, corrected labels and complete frame lists.")
-        print(json.dumps({"protocol": config["protocol"], "protocol_overrides": config["protocol_overrides"]}), flush=True)
+        train_data, val_data, audit = load_training_data(config)
+        print(json.dumps({"protocol": config["protocol"], "protocol_overrides": config["protocol_overrides"],
+                          "selection_metric": config["selection_metric"], "fold": config.get("fold")}), flush=True)
         print(json.dumps({key: audit[key] for key in ("dataset", "root", "classes", "class_counts", "corrections")},
                          ensure_ascii=False), flush=True)
         if not args.check_data:

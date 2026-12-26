@@ -94,3 +94,25 @@ def test_auc_missing_for_single_class_validation():
     metrics = train.binary_metrics([0, 0], [[0.8, 0.2], [0.9, 0.1]], 0.1)
     assert metrics["auc"] is None and metrics["sensitivity"] is None
     assert metrics["accuracy"] == metrics["specificity"] == 1.0
+
+
+def test_accuracy_checkpoint_uses_accuracy_then_macro_f1_then_auc(tmp_path, monkeypatch):
+    root = make_whbus(tmp_path / "WHBUS")
+    output = tmp_path / "accuracy"
+    monkeypatch.setattr(train, "build_resnet3d", tiny_resnet_replacement)
+    run_epoch = train.run_epoch
+    validation_scores = iter([(0.60, 0.60, 0.99, 0.1), (0.75, 0.70, 0.85, 0.2),
+                              (0.75, 0.71, 0.80, 0.3), (0.75, 0.71, 0.82, 0.4)])
+
+    def controlled_epoch(model, loader, device, optimizer=None, scaler=None, amp=True, **kwargs):
+        metrics, rows = run_epoch(model, loader, device, optimizer, scaler, amp, **kwargs)
+        if optimizer is None:
+            metrics.update(zip(("accuracy", "macro_f1", "auc", "loss"), next(validation_scores)))
+        return metrics, rows
+
+    monkeypatch.setattr(train, "run_epoch", controlled_epoch)
+    train.main(arguments(root, output, epochs=4) + ["--selection-metric", "accuracy"])
+    summary = json.loads((output / "summary.json").read_text())
+    saved = torch.load(output / "best.pt", map_location="cpu", weights_only=True)
+    assert saved["epoch"] == summary["best_epoch"] == 4
+    assert saved["metrics"]["accuracy"] == 0.75 and saved["metrics"]["auc"] == 0.82

@@ -8,6 +8,8 @@ from backbone_specs import KINETICS_NORMALIZATION
 
 
 HERE = Path(__file__).resolve().parent
+WHBUS_INPUT_PROTOCOL = "whbus_input_v1"
+WHBUS_FOLD_PROTOCOL = "whbus_official_train_stratified_3fold"
 LEGACY_AUGMENTATION = {"horizontal_flip": 0.5, "brightness": 0.1, "contrast": 0.1,
                        "rotation_degrees": 0.0, "crop_scale_min": 1.0}
 LEGACY_DEFAULTS = {
@@ -29,6 +31,13 @@ def training_defaults(dataset, protocol=None):
     if dataset not in ("whbus", "miccai-buv"):
         raise ValueError(f"Unknown dataset: {dataset}")
     protocol = protocol or ("whbus_v1" if dataset == "whbus" else "legacy")
+    if protocol == WHBUS_INPUT_PROTOCOL:
+        if dataset != "whbus":
+            raise ValueError(f"{WHBUS_INPUT_PROTOCOL} is exclusively for WHBUS.")
+        config = training_defaults(dataset, "backbone_v1")
+        config.update(protocol=protocol, backbone="tsm_resnet50", selection_metric="accuracy",
+                      split_protocol=WHBUS_FOLD_PROTOCOL)
+        return config
     config = deepcopy(LEGACY_DEFAULTS)
     if protocol in ("whbus_v1", "backbone_v1"):
         if protocol == "whbus_v1" and dataset != "whbus":
@@ -51,3 +60,7 @@ def default_output(dataset, seed=42, protocol=None, backbone="r3d18", pooling="m
     if protocol != "legacy":
         parent = parent / protocol
     return parent / f"{backbone}_seed{seed}"
+
+
+def whbus_input_output(protocol_dir, num_frames, image_size, fold, seed):
+    return protocol_dir / f"t{num_frames}_s{image_size}" / f"fold{fold}_seed{seed}"
