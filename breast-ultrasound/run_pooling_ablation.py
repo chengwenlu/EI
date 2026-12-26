@@ -1,12 +1,15 @@
-"""Serial MC3-18 ablation with paired comparisons against the two existing baselines."""
+"""MC3-18 ablation with paired comparisons against the two existing baselines."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import csv
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Lock
 import time
 
 from backbone_specs import backbone_spec
@@ -107,18 +110,102 @@ def wait_for_backbones(path, status, status_path):
         time.sleep(30)
 
 
+@contextmanager
+def device_lock(root, device, wait=False):
+    name = ".backbone_v1_queue.lock" if device == "cuda:0" else f".pooling_v1_{device.replace(':', '_')}.lock"
+    path = root / "runs" / name
+    if not wait:
+        with queue_lock(path) as lock:
+            yield lock
+        return
+    # The previous controller's active child keeps the original lock until it exits.
+    import fcntl
+
+    with path.open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield lock
+
+
+def run_jobs(project, runtime, baselines, jobs, weights, devices, controller, status, status_path):
+    parallel = len(devices) == 2
+    active = {}
+    state_lock = Lock()
+    root = project / "breast-ultrasound"
+    env = dict(os.environ, OMP_NUM_THREADS="4", MKL_NUM_THREADS="4", PYTHONUNBUFFERED="1")
+
+    def refresh():
+        done = report(baselines, jobs, runtime)
+        status.update(completed_runs=len(done) - len(baselines), updated_utc=utc_now())
+        status["current"] = dict(active) if parallel else active.get(devices[0])
+        write_json(status_path, status)
+        return done
+
+    def train_lane(device, assigned):
+        with device_lock(root, device if parallel else "cuda:0", wait=parallel and device == "cuda:0") as lock:
+            options = {"pass_fds": (controller.fileno(), lock.fileno())} if sys.platform != "win32" else {}
+            for job in assigned:
+                key = job["dataset"], job["pooling"]
+                with state_lock:
+                    if key in refresh():
+                        continue
+                command = [sys.executable, "-u", str(HERE / "train.py"), "--dataset", job["dataset"],
+                           "--protocol", "backbone_v1", "--backbone", job["backbone"], "--seed", str(job["seed"]),
+                           "--pooling", job["pooling"], "--output", job["output"], "--data-root", job["data_root"],
+                           "--weights-path", str(weights), "--device", device]
+                if (Path(job["output"]) / "last.pt").is_file():
+                    command.append("--resume")
+                log = runtime / "logs" / (job["id"] + ".log")
+                log.parent.mkdir(exist_ok=True)
+                print(f"Starting {job['id']} on {device}", flush=True)
+                with log.open("a", encoding="utf-8") as handle:
+                    child = subprocess.Popen(command, cwd=str(project), stdout=handle, stderr=subprocess.STDOUT,
+                                             env=env, **options)
+                    with state_lock:
+                        active[device] = dict(job, pid=child.pid, log=str(log), command=command)
+                        refresh()
+                    return_code = child.wait()
+                with state_lock:
+                    del active[device]
+                    done = refresh()
+                if return_code:
+                    raise RuntimeError(f"Training failed, see {log}")
+                if key not in done:
+                    raise RuntimeError(f"Missing verified result: {log}")
+
+    status["status"] = "running"
+    refresh()
+    if parallel:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            lanes = [pool.submit(train_lane, device, [j for j in jobs if j["dataset"] == dataset])
+                     for device, dataset in zip(devices, ("whbus", "miccai-buv"))]
+            for lane in lanes:
+                lane.result()
+    else:
+        train_lane(devices[0], jobs)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, default=HERE.parent)
-    parser.add_argument("--device", default="cuda:0")
+    device_args = parser.add_mutually_exclusive_group()
+    device_args.add_argument("--device", default="cuda:0")
+    device_args.add_argument("--devices", nargs=2, metavar=("WHBUS_GPU", "MICCAI_GPU"),
+                             help="Two distinct CUDA devices, one serial lane per dataset.")
     parser.add_argument("--code-commit", default="unrecorded")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--after-backbones", action="store_true",
                         help="Wait for all 12 baseline runs before taking the shared training lock.")
     args = parser.parse_args(argv)
+    if args.devices:
+        if sys.platform != "linux" or any(not d.startswith("cuda:") or not d[5:].isdigit() for d in args.devices):
+            parser.error("--devices requires two CUDA indices on Linux.")
+        args.devices = [f"cuda:{int(device[5:])}" for device in args.devices]
+        if len(set(args.devices)) != 2:
+            parser.error("--devices requires distinct CUDA indices.")
+    devices = args.devices or [args.device]
     project = args.project_root.resolve()
     root = project / "breast-ultrasound"
-    runtime = root / "artifacts/pooling_v1_seed42_queue"
+    runtime = root / "artifacts" / ("pooling_v1_parallel" if args.devices else "pooling_v1_seed42_queue")
     upstream = root / "artifacts/backbone_v1_seed42_queue"
     baselines, jobs = pooling_plan(project)
     if args.plan_only:
@@ -130,6 +217,8 @@ def main(argv=None):
     sources = sorted(HERE.glob("*.py")) + sorted((HERE / "configs").glob("*.json"))
     plan = dict(jobs=jobs, baselines=baselines, device=args.device, code_commit=args.code_commit,
                 weights_sha256=MC3_SHA256, code_files={p.relative_to(HERE).as_posix(): file_sha256(p) for p in sources})
+    if args.devices:
+        plan["devices"] = args.devices
     status_path = runtime / "status.json"
     with queue_lock(runtime / ".controller.lock", status_path) as controller:
         previous = runtime / "plan.json"
@@ -142,37 +231,9 @@ def main(argv=None):
         write_json(status_path, status)
         if args.after_backbones:
             wait_for_backbones(upstream / "status.json", status, status_path)
-        with queue_lock(root / "runs/.backbone_v1_queue.lock") as lock:
-            options = {"pass_fds": (controller.fileno(), lock.fileno())} if sys.platform != "win32" else {}
-            env = dict(os.environ, OMP_NUM_THREADS="4", MKL_NUM_THREADS="4", PYTHONUNBUFFERED="1")
-            for job in jobs:
-                key = job["dataset"], job["pooling"]
-                if key in done:
-                    continue
-                command = [sys.executable, "-u", str(HERE / "train.py"), "--dataset", job["dataset"],
-                           "--protocol", "backbone_v1", "--backbone", job["backbone"], "--seed", str(job["seed"]),
-                           "--pooling", job["pooling"], "--output", job["output"], "--data-root", job["data_root"],
-                           "--weights-path", str(weights), "--device", args.device]
-                if (Path(job["output"]) / "last.pt").is_file():
-                    command.append("--resume")
-                log = runtime / "logs" / (job["id"] + ".log")
-                log.parent.mkdir(exist_ok=True)
-                print(f"Starting {job['id']}", flush=True)
-                with log.open("a", encoding="utf-8") as handle:
-                    child = subprocess.Popen(command, cwd=str(project), stdout=handle, stderr=subprocess.STDOUT,
-                                             env=env, **options)
-                    status.update(status="running", current=dict(job, pid=child.pid, log=str(log), command=command),
-                                  updated_utc=utc_now())
-                    write_json(status_path, status)
-                    if child.wait():
-                        raise RuntimeError(f"Training failed, see {log}")
-                done = report(baselines, jobs, runtime)
-                if key not in done:
-                    raise RuntimeError(f"Missing verified result: {log}")
-                status.update(completed_runs=len(done) - len(baselines), current=None, updated_utc=utc_now())
-                write_json(status_path, status)
-            status.update(status="completed", finished_utc=utc_now())
-            write_json(status_path, status)
+        run_jobs(project, runtime, baselines, jobs, weights, devices, controller, status, status_path)
+        status.update(status="completed", finished_utc=utc_now())
+        write_json(status_path, status)
 
 
 if __name__ == "__main__":

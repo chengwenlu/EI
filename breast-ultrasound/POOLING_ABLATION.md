@@ -81,7 +81,7 @@ v = Σ_t (0.5 / T + 0.5 · p(t)) · z(t)
 
 ## 运行与恢复
 
-从项目根目录运行。原始 12 项队列和消融队列共用训练锁。指定 `--after-backbones` 时，只有上游标为 12/12 完成才会开始训练，上游报错时消融停止。服务器使用独立的已提交快照，恢复时应沿用其 `launcher.json` 中的命令。
+从项目根目录运行。单卡模式共用原主干队列的训练锁。指定 `--after-backbones` 会等待主干队列完成全部 12 项。服务器使用已提交代码的快照，恢复时沿用对应 `launcher.json` 的命令。
 
 ```bash
 python breast-ultrasound/probe_mc3_training.py --device cuda:0
@@ -89,4 +89,10 @@ python breast-ultrasound/run_pooling_ablation.py --plan-only
 python -u breast-ultrasound/run_pooling_ablation.py --after-backbones --device cuda:0 --code-commit "$(git rev-parse HEAD)"
 ```
 
-每个新 run 输出到 `breast-ultrasound/runs/<dataset>/pooling_v1/mc3_18_<pooling>_seed42/`。控制器目录为 `breast-ultrasound/artifacts/pooling_v1_seed42_queue/`，其中 `status.json` 记录队列状态，`comparison.csv` 与 `comparison.json` 每项完成后从逐视频预测复算，包含相对基线的百分点变化与新增、纠正的误报和漏报。相同计划重启时会跳过已核验结果，未完成任务从 `last.pt` 续训。
+Linux 服务器有两张可用卡时，按 WHBUS、MICCAI-BUV 的顺序指定 GPU。两库并行，同库的三个消融逐项运行。GPU 0 等待原主干锁释放，其他卡使用各自的锁。启动前确认所选卡没有其他项目占用。
+
+```bash
+python -u breast-ultrasound/run_pooling_ablation.py --devices cuda:0 cuda:1 --code-commit "$(git rev-parse HEAD)"
+```
+
+每个新 run 输出到 `breast-ultrasound/runs/<dataset>/pooling_v1/mc3_18_<pooling>_seed42/`。单卡控制器目录为 `breast-ultrasound/artifacts/pooling_v1_seed42_queue/`，双卡控制器目录为 `breast-ultrasound/artifacts/pooling_v1_parallel/`。其中 `status.json` 记录队列状态，`comparison.csv` 与 `comparison.json` 每项完成后从逐视频预测复算，包含相对基线的百分点变化与新增、纠正的误报和漏报。相同计划重启时会跳过已核验结果，未完成任务从 `last.pt` 续训。
