@@ -1,6 +1,8 @@
 # 两个数据集的 backbone 串行比较
 
-本组实验采用 [官方划分协议](EXPERIMENT_PROTOCOL.md)，分别在 WHBUS 和 MICCAI-BUV 上比较六种视频 backbone。每个模型、每个数据集独立跑 seeds 42、43、44，共 **36 个 run**。所有 run 逐个执行，不同时启动两个训练进程。
+本组实验采用 [官方划分协议](EXPERIMENT_PROTOCOL.md)，分别在 WHBUS 和 MICCAI-BUV 上比较六种视频 backbone。按用户要求，本轮先固定 **seed 42** 初筛，共 **12 个 run**。所有 run 逐个执行，不同时启动两个训练进程。此前已完成的六个 seed 42 run 继续保留，输入、优化和选模条件不变，未执行的 seed 43、44 不再排入本轮队列。
+
+官方划分只固定样本归属，seed 还影响二分类头初始化、训练打乱、分段随机抽帧、数据增强、dropout 和 stochastic depth。验证采样保持确定性。单 seed 是本轮计算预算下的初筛安排，并非假定随机性没有影响；结果接近的候选需要后续重复，才能判断差异是否稳定。
 
 ## 模型范围
 
@@ -36,7 +38,7 @@
 | 预算 | 最多 60 轮；第 20 轮起允许早停，patience 12、AUC min delta 0.001 |
 | 选模 | 验证 AUC 最大；同分比较 Macro-F1、较低验证损失 |
 | 精度与决策 | CUDA 训练 AMP；验证 FP32；两类 argmax，固定阈值 0.5 |
-| 汇报 | 每数据集、每模型的三 seed 均值和样本标准差，逐视频预测独立复算指标 |
+| 汇报 | 每数据集、每模型的 seed 42 单次结果，逐视频预测独立复算指标；不提供跨 seed 标准差 |
 
 16 帧、224×224 满足 torchvision MViTv2-S 的固定输入要求；Swin 使用同样的 16 帧进行本组比较，而非直接复刻其原始 32 帧评估配方。[MViTv2-S 输入说明](https://docs.pytorch.org/vision/0.19/models/generated/torchvision.models.video.mvit_v2_s.html)、[Swin-T 权重说明](https://docs.pytorch.org/vision/0.19/models/generated/torchvision.models.video.swin3d_t.html)
 
@@ -55,7 +57,7 @@ python -u breast-ultrasound/run_backbone_queue.py --device cuda:0 --code-commit 
 
 权重也可以后台分批准备，使用 `--weights-manifest` 指定包含全部官方 URL、最终路径和已校验 SHA-256 的 `staging` 清单。队列在首次使用某个模型前等待其文件就绪，严格核对摘要，再做上述短检查；不会替换预训练来源。这样已就绪的模型可先训练，其他权重传输继续进行。某个权重等待超过两小时会暂停并报告错误。
 
-队列按 seed → backbone → 数据集排序：先在两个数据集完成 R3D-18 seed 42，再依次完成其余模型 seed 42，然后执行 43、44。各任务显式传递数据路径、backbone、协议和 seed。
+队列按 backbone → 数据集排序：先在两个数据集完成 R3D-18 seed 42，再依次完成其余模型 seed 42。各任务显式传递数据路径、backbone、协议和 seed。
 
 单独训练也可使用同一入口：
 
@@ -67,7 +69,7 @@ python breast-ultrasound/train.py --dataset whbus --backbone mvit_v2_s --protoco
 
 每个 run 的输出为 `breast-ultrasound/runs/<dataset>/backbone_v1/<backbone>_seed<seed>/`。除已有训练输出外，`model.json` 记录权重来源/摘要、归一化、参数量和输入形状。
 
-控制器运行目录为 `breast-ultrasound/artifacts/backbone_v1_queue/`：
+单 seed 控制器运行目录为 `breast-ultrasound/artifacts/backbone_v1_seed42_queue/`；此前三 seed 计划的运行目录 `breast-ultrasound/artifacts/backbone_v1_queue/` 保留为历史记录，旧控制器已因权重等待超时退出。权重仍共用 `artifacts/torch/hub/checkpoints/`。以下命令使用 `--runtime` 指定单 seed 目录；服务器实际命令与快照见该目录的 `launcher.json`。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -89,4 +91,4 @@ python breast-ultrasound/train.py --dataset whbus --backbone mvit_v2_s --protoco
 python breast-ultrasound/run_backbone_queue.py --aggregate-only
 ```
 
-不足三个 seed 的模型标记为未完成，不能把其单 seed 最好值与完整三 seed 均值直接排序比较。
+本轮每组只计划一个 seed，完成后该组 `complete=true`，跨 seed 标准差字段为 `null`。这不代表已经检验重复稳定性。历史 run 的 `comparison_seeds` 可能仍记录旧三 seed 计划；实际比较范围以新队列的 `plan.json` 和每个 run 的 `seed` 为准，不改写已有配置记录。

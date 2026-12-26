@@ -35,7 +35,7 @@ def test_common_protocol_for_all_models_and_both_datasets():
 
 def test_serial_plan_covers_each_dataset_model_seed_once():
     jobs = make_plan(Path("/example"))
-    assert len(jobs) == len({job["id"] for job in jobs}) == 36
-    assert {job["seed"] for job in jobs} == {42, 43, 44}
+    assert len(jobs) == len({job["id"] for job in jobs}) == 12
+    assert {job["seed"] for job in jobs} == {42}
     assert jobs[0]["dataset"] == "whbus" and jobs[1]["dataset"] == "miccai-buv"
     assert all("backbone_v1" in job["output"] for job in jobs)

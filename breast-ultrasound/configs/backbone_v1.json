@@ -9,7 +9,7 @@
   "epochs": 60,
   "num_workers": 4,
   "seed": 42,
-  "comparison_seeds": [42, 43, 44],
+  "comparison_seeds": [42],
   "weights": "kinetics400",
   "amp": true,
   "selection_metric": "auc",

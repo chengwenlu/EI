@@ -77,7 +77,7 @@ def queue_lock(path, status_path=None):
             raise
 
 
-def make_plan(project_root, backbones=BACKBONES, datasets=("whbus", "miccai-buv"), seeds=(42, 43, 44)):
+def make_plan(project_root, backbones=BACKBONES, datasets=("whbus", "miccai-buv"), seeds=(42,)):
     jobs = []
     for seed in seeds:
         for backbone in backbones:
@@ -177,7 +177,7 @@ def main(argv=None):
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--backbones", nargs="+", choices=BACKBONES, default=list(BACKBONES))
     parser.add_argument("--datasets", nargs="+", choices=tuple(OFFICIAL_FINGERPRINTS), default=list(OFFICIAL_FINGERPRINTS))
-    parser.add_argument("--seeds", nargs="+", type=int, default=[42, 43, 44])
+    parser.add_argument("--seeds", nargs="+", type=int, default=[42])
     parser.add_argument("--code-commit", default="unrecorded")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--aggregate-only", action="store_true")
@@ -186,7 +186,7 @@ def main(argv=None):
         if len(items) != len(set(items)):
             parser.error("Backbones, datasets and seeds must not contain duplicates.")
     project = args.project_root.resolve()
-    runtime = (args.runtime or project / "breast-ultrasound/artifacts/backbone_v1_queue").resolve()
+    runtime = (args.runtime or project / "breast-ultrasound/artifacts/backbone_v1_seed42_queue").resolve()
     jobs = make_plan(project, args.backbones, args.datasets, args.seeds)
     if args.plan_only:
         print(json.dumps({"planned_runs": len(jobs), "jobs": jobs}, indent=2))

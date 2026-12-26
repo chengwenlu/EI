@@ -35,7 +35,7 @@ def main(argv=None):
     parser.add_argument("--backbones", nargs="+", choices=BACKBONES, default=list(BACKBONES))
     args = parser.parse_args(argv)
     project = args.project_root.resolve()
-    runtime = args.runtime or project / "breast-ultrasound/artifacts/backbone_v1_queue"
+    runtime = args.runtime or project / "breast-ultrasound/artifacts/backbone_v1_seed42_queue"
     runtime.mkdir(parents=True, exist_ok=True)
     weights = json.loads((args.weights_manifest or runtime / "weights.json").read_text())
     if any(name not in weights["weights"] or not Path(weights["weights"][name]["path"]).is_file()

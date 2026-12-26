@@ -69,7 +69,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backbones", nargs="+", choices=BACKBONES, default=list(BACKBONES))
     parser.add_argument("--cache-dir", type=Path, default=HERE / "artifacts/torch/hub/checkpoints")
-    parser.add_argument("--status", type=Path, default=HERE / "artifacts/backbone_v1_queue/weights.json")
+    parser.add_argument("--status", type=Path, default=HERE / "artifacts/backbone_v1_seed42_queue/weights.json")
     parser.add_argument("--proxy", help="Optional fallback HTTP proxy; direct HTTPS is tried first")
     args = parser.parse_args(argv)
     report = {"status": "preparing", "weights": {}, "errors": {}}
